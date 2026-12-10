@@ -12,8 +12,10 @@ is retried on the next run. Alerts older than `signals.stale_minutes` are not se
 
 Trade Executor (config `executor:`, client in market_agent/executor.py): for `executor.setups` the same run
 also sends the trades to the executor on this VPS, which places the orders:
-  NEW CALL/PUT  at the signal: reference @ signal close, sl = signal close - 30 and tp = the option target
-                premium (signal close + delta x spot points to the near-target exit); Zerodha holds them as a GTT
+  NEW CALL/PUT  at the signal: reference @ signal close, sl and tp held at Zerodha as a GTT. Setup 6:
+                sl = signal close - 30, tp = signal close + 1.5 x delta x spot points to the near-target exit.
+                Setup 9: sl = -5%, tp = +40% of the signal close
+  UPDATE        setup 9: once the option has been +10%, sl = signal close + 2 (sent once)
   SELL          when the backtest exits on spot (back through the level, near the target, the trail) or 14:45.
                 Never for the fill: buying is the executor's job
 `GET /status` is read before every decision; a trade that ended at the executor (GTT stop, 15:10, manual
@@ -84,10 +86,11 @@ def load_day(root: Path, underlying: str, day) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def evaluate(raw: pd.DataFrame, index_dir: Path):
-    """(trades, pending signals, unfilled signals) from replaying `raw` through the backtest."""
+def evaluate(raw: pd.DataFrame, index_dir: Path, armed: list = None):
+    """(trades, pending signals, unfilled signals) from replaying `raw` through the backtest. `armed` (a list)
+    collects open setup-9 trades whose stop has moved to entry + 2."""
     pending, missed = [], []
-    return B.run_setups(raw, index_dir, pending=pending, missed=missed), pending, missed
+    return B.run_setups(raw, index_dir, pending=pending, missed=missed, armed=armed), pending, missed
 
 
 # ---------------------------------------------------------------- messages
@@ -228,9 +231,11 @@ def _exec_note(text: str) -> str:
     return f"🤖 <b>Executor</b> · {text}"
 
 
-def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Timestamp, ex, ecfg, notify) -> dict:
-    """Sends NEW / SELL signals to the executor for `ecfg["setups"]` and records them in state["exec"].
-    `ex` is a market_agent.executor.Executor; `notify(text)` posts to Telegram (must not raise)."""
+def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Timestamp, ex, ecfg, notify,
+            armed=()) -> dict:
+    """Sends NEW / UPDATE / SELL signals to the executor for `ecfg["setups"]` and records them in state["exec"].
+    `ex` is a market_agent.executor.Executor; `notify(text)` posts to Telegram (must not raise). `armed`: open
+    setup-9 trades whose stop has moved to entry + 2 (sent once as an UPDATE of the trade's sl)."""
     book = state.setdefault("exec", {})
     setups, stale = ecfg["setups"], ecfg["stale"]
     live = {k: v for k, v in book.items() if v["state"] in ("sending", "open", "closing")}
@@ -286,6 +291,27 @@ def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Ti
             v.update(note=f"SELL refused: HTTP {a.http} {a.message}")
             notify(_exec_note(f"⚠️ SELL refused (HTTP {a.http}): {html.escape(a.message)}. Check the executor"))
 
+    # 2b. setup 9: the stop moved to entry + 2 after +10% -> UPDATE the trade's sl at the executor (once)
+    for x in armed:
+        k = _key(x["setup"], x["signal"], x["symbol"])
+        v = book.get(k)
+        if x["setup"] not in setups or not v or v["state"] != "open" or held != v["trade_id"] or v.get("be_sl"):
+            continue
+        sig = X.update_signal(v["trade_id"], sl=x["sl"])
+        try:
+            a = ex.signal(sig)
+        except X.ExecutorDown as e:
+            notify(_exec_note(f"⚠️ stop update not delivered ({html.escape(str(e))}); retrying next minute"))
+            continue
+        if a.accepted:
+            v["be_sl"] = sig["sl"]
+            notify(_exec_note(f"🛡️ SL moved to entry + {B.R9_BE_PLUS:.0f} ({sig['sl']}): {html.escape(v['contract'])}"))
+        elif a.http == 409 and "already closed" in a.message:
+            v.update(state="closed", closed=str(now), note="closed at the executor before the stop update")
+        else:
+            v["be_sl"] = f"refused: HTTP {a.http} {a.message}"
+            notify(_exec_note(f"⚠️ SL update refused (HTTP {a.http}): {html.escape(a.message)}. Check the executor"))
+
     # 3. entries: one trade at a time, only fresh signals
     for p in due:
         k = _key(p["setup"], p["signal"], p["symbol"])
@@ -337,7 +363,8 @@ def run_once(dry_run: bool):
     tg_on = dry_run or telegram.configured()
     if not tg_on and not ecfg["enabled"]:
         sys.exit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing in .env (see market_agent/telegram.py)")
-    trades, pending, missed = evaluate(raw, root / cfg["underlying"] / "INDEX")
+    armed = []
+    trades, pending, missed = evaluate(raw, root / cfg["underlying"] / "INDEX", armed)
     path = state_path(root, now.date())
     state = load_state(path)
     sent = []
@@ -352,7 +379,7 @@ def run_once(dry_run: bool):
 
     if ecfg["enabled"] and not dry_run:   # orders first: they are the time-critical part
         try:
-            execute(trades, pending, missed, state, now, X.Executor(ecfg["url"]), ecfg, notify)
+            execute(trades, pending, missed, state, now, X.Executor(ecfg["url"]), ecfg, notify, armed)
         finally:
             save_state(path, state)
     if not tg_on:

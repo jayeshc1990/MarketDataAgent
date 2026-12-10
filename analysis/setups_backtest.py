@@ -446,19 +446,20 @@ def _r9_exit(path: pd.DataFrame, entry: float):
     lo, hi = path.low.values, path.high.values
     for j in range(len(path)):
         if lo[j] <= stop:
-            return stop, j, "breakeven_stop" if moved else "option_stop_5pct"
+            return stop, j, "breakeven_stop" if moved else "option_stop_5pct", moved
         if hi[j] >= tgt:
-            return tgt, j, "option_target_40pct"
+            return tgt, j, "option_target_40pct", moved
         if not moved and hi[j] >= entry * (1 + R9_BE_TRIGGER_PCT / 100):
             stop, moved = entry + R9_BE_PLUS, True
     last = path.index[-1]
     why = "forced_14:45" if last - last.normalize() >= FORCED_EXIT - pd.Timedelta("1min") else "data_end_open"
-    return path.close.iat[-1], len(path) - 1, why
+    return path.close.iat[-1], len(path) - 1, why, moved
 
 
-def run_round(raw: pd.DataFrame, index_dir=None, pending=None) -> pd.DataFrame:
+def run_round(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> pd.DataFrame:
     """Setup 9 trades (see the module docstring). `pending` (a list) collects a signal on the data's last
-    minute (live: the alert goes out at the signal candle's close)."""
+    minute (live: the alert goes out at the signal candle's close). `armed` (a list) collects trades still open
+    at the data's end whose stop has moved to entry + 2 (live: the executor gets that stop as an UPDATE)."""
     cols = ["timestamp", "strike", "type", "symbol", "close", "high", "low", "volume", "underlying_spot"]
     if any(c not in raw for c in cols):
         return pd.DataFrame()
@@ -515,7 +516,10 @@ def run_round(raw: pd.DataFrame, index_dir=None, pending=None) -> pd.DataFrame:
                 path = tr.loc[ts + pd.Timedelta("1min"): ts.normalize() + FORCED_EXIT - pd.Timedelta("1min")]
                 if path.empty:
                     continue
-                exit_px, j, why = _r9_exit(path, entry)
+                exit_px, j, why, moved = _r9_exit(path, entry)
+                if armed is not None and why == "data_end_open" and moved:
+                    armed.append(dict(day=day, signal=ts, symbol=tr.symbol.iat[0], side=side, entry_px=entry,
+                                      sl=entry + R9_BE_PLUS))
                 free = path.index[j]
                 pnl = exit_px - entry
                 trades.append(dict(day=day, signal=ts, entry=ts, exit=path.index[j], symbol=tr.symbol.iat[0],
@@ -536,11 +540,12 @@ def select_chain(raw: pd.DataFrame, min_dte: int) -> pd.DataFrame:
     return raw[ok & (exp == day.map(pick))]
 
 
-def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None) -> pd.DataFrame:
+def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None, armed=None) -> pd.DataFrame:
     """All trades of all setups, one row per trade with a `setup` column. `index_dir` (the INDEX folder)
     gives setups 5-6 the previous day's high/low/close; without it they come from the data's own spot.
     `pending` (a list) collects setup 5-7 and 9 signals on the data's last minute (live alerts);
-    `missed` (a list) stays empty (kept for callers): every signal counts as bought at its close."""
+    `missed` (a list) stays empty (kept for callers): every signal counts as bought at its close.
+    `armed` (a list) collects open setup-9 trades whose stop has moved to entry + 2 (see run_round)."""
     missing = [c for c in NEEDED if c not in raw]
     if missing:
         raise ValueError(f"missing columns: {', '.join(missing)}")
@@ -559,9 +564,11 @@ def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None) -> 
         if SR7_SETUP in ALL_SETUPS and daily is not None and len(daily):
             out.append(run_sr(d6, index_dir, SR6_MIN_PCR, SR6_MAX_DIST, pending=p7, daily=daily, near=True,
                               missed=m7).assign(setup=SR7_SETUP))
-    p9 = []
+    p9, a9 = [], []
     if SR9_SETUP in ALL_SETUPS:
-        out.append(run_round(raw, index_dir, pending=p9).assign(setup=SR9_SETUP))
+        out.append(run_round(raw, index_dir, pending=p9, armed=a9).assign(setup=SR9_SETUP))
+    if armed is not None:
+        armed += [dict(x, setup=SR9_SETUP) for x in a9]
     tag = lambda rows, s: [dict(x, setup=s) for x in rows]
     if pending is not None:
         pending += tag(p5, SR_SETUP) + tag(p6, SR6_SETUP) + tag(p7, SR7_SETUP) + tag(p9, SR9_SETUP)

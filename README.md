@@ -245,12 +245,13 @@ and put the group's chat id (negative, from `--find-chat`) in `TELEGRAM_CHAT_ID`
 
 This agent is the brain; the **Trade Executor** (its own server, `http://162.35.172.36:8000`; it accepts only this server's IP, `74.50.64.172`) places
 the orders at Zerodha. The same minute runner sends it signals in the executor's format (SIGNAL_SPEC,
-2026-11-18) for the setups in `config.yaml` → `executor.setups` (setup 6):
+2026-11-18) for the setups in `config.yaml` → `executor.setups` (setups 6 and 9):
 
 | When | Signal |
 |---|---|
-| a signal's 5-min candle closes | `NEW` `CALL`/`PUT`, contract `NIFTY 25300 CE (17 NOV 2026) @ <signal close>`, `sl` = signal close − 30, `tp` = the option target premium (Zerodha holds both as a GTT) |
-| the backtest exits (spot back through the level, target / near-target trail, 14:45) | `SELL` with the trade's `trade_id` |
+| a signal's 5-min candle closes | `NEW` `CALL`/`PUT`, contract `NIFTY 25300 CE (17 NOV 2026) @ <signal close>`, Zerodha holds `sl` and `tp` as a GTT. Setup 6: `sl` = signal close − 30, `tp` = the option target premium. Setup 9: `sl` = −5%, `tp` = +40% of the signal close |
+| setup 9's option has been +10% | `UPDATE` with `sl` = signal close + 2 (sent once; Zerodha's GTT then holds the moved stop) |
+| the backtest exits (setup 6: spot back through the level, target / near-target trail; setup 9: −5%, entry + 2, +40%; 14:45) | `SELL` with the trade's `trade_id` (a `409 already closed` after a GTT exit is fine) |
 | the buy doesn't fill at the signal close | nothing: a sent `NEW` is never cancelled (the fill is the executor's job) |
 
 - `GET /status` is read before every decision: one trade at a time (a signal while the executor holds a trade

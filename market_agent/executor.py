@@ -83,6 +83,16 @@ def sell_signal(trade_id: str) -> dict:
     return {"type": "NEW", "trade_id": trade_id, "action": "SELL"}
 
 
+def update_signal(trade_id: str, sl: float = None, tp: float = None) -> dict:
+    """Move the stop-loss and/or target of an open trade (spec section 4.3)."""
+    s = {"type": "UPDATE", "trade_id": trade_id}
+    if sl is not None:
+        s["sl"] = round(float(sl), 2)
+    if tp is not None:
+        s["tp"] = round(float(tp), 2)
+    return s
+
+
 def validate(s: dict) -> None:
     """Raises ValueError when `s` breaks the spec (field names, values, number types, contract shape)."""
     allowed = {("NEW", "BUY"): {"type", "trade_id", "action", "contract", "sl", "tp", "price"},

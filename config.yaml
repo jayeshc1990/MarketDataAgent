@@ -93,10 +93,11 @@ signals:
 
 # Trade Executor (separate service on this VPS that places the orders; spec: SIGNAL_SPEC 2026-11-18).
 # The minute runner (analysis/live_signals.py, marketdatasignals timer) sends it NEW CALL/PUT at a setup's
-# signal (sl = signal close - 30, held at Zerodha as a GTT) and SELL at the setup's exit. Quantities,
+# signal (sl and tp held at Zerodha as a GTT; setup 9 also gets an UPDATE of its sl to entry + 2 after +10%)
+# and SELL at the setup's exit. Quantities,
 # accounts and paper/live mode are set on the executor, not here.
 executor:
   enabled: true
   url: http://162.35.172.36:8000   # executor's server; it accepts only this server's IP (74.50.64.172)
-  setups: [6_sr_filtered_next_expiry]
+  setups: [6_sr_filtered_next_expiry, 9_round_level_volume]     # setup 9 added 2026-12-10 (user's choice)
   stale_minutes: 3        # never send a NEW for a signal older than this
