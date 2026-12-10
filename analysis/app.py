@@ -535,8 +535,10 @@ with tabs[7]:
 # ---------------------------------------------------------------- backtest (frozen setups)
 # plain names only: what each setup does is described under "Rules", not in its name
 _LABELS = {"1_no_limits": "Setup 1", "2_cooldown10": "Setup 2", "3_cooldown10_max5": "Setup 3",
-           "4_cooldown10_max3": "Setup 4", BT.SR_SETUP: "Setup 5", BT.SR6_SETUP: "Setup 6", BT.SR7_SETUP: "Setup 7"}
-SETUP_COLORS = dict(zip(_LABELS, ["#264653", "#2a9d8f", "#e9c46a", "#e76f51", "#6a4c93", "#8ab17d", "#d62828"]))
+           "4_cooldown10_max3": "Setup 4", BT.SR_SETUP: "Setup 5", BT.SR6_SETUP: "Setup 6", BT.SR7_SETUP: "Setup 7",
+           BT.SR9_SETUP: "Setup 9"}
+SETUP_COLORS = dict(zip(_LABELS, ["#264653", "#2a9d8f", "#e9c46a", "#e76f51", "#6a4c93", "#8ab17d", "#d62828",
+                                  "#1d3557"]))
 SETUP_LABELS = {k: v for k, v in _LABELS.items() if k in BT.ALL_SETUPS}     # only the setups that run
 
 
@@ -634,6 +636,13 @@ with tabs[8]:
             "**swing zones** (daily swing highs/lows of the last year, merged within 0.25%). They also count as the "
             "next level for the room filter and the target. Needs daily history (`fetch_history.py`); the levels "
             "for a day are listed under *Multi-day levels* below.\n\n"
+            "**Setup 9:** a 5-min spot candle closes **across a round 100 level** (above it → CE, below it → PE) "
+            f"and that level's own option traded **≥ {BT.R9_VOL_MULT:.0f}× its usual volume** on that candle "
+            "(vs the 30 minutes before). Buys the option **200 pts in the money** (e.g. 25600 CE when spot crosses "
+            "up through 25,800), same expiry rule as setup 6, at the signal candle's close. Exit: option "
+            f"**−{BT.R9_STOP_PCT:.0f}%**; once it has been **+{BT.R9_BE_TRIGGER_PCT:.0f}%** the stop moves to "
+            f"**entry + {BT.R9_BE_PLUS:.0f}**; option **+{BT.R9_TARGET_PCT:.0f}%**; or 14:45. Found on 3 years of "
+            f"data up to {BT.R9_FOUND_UNTIL:%d %b %Y}.\n\n"
             "- Times are 1-min candle start times. **signal** = candle whose close met the rules, **entry** = the "
             "next candle (limit filled at the signal candle's close), **exit** = candle where the exit rule hit.\n"
             "- **data_end_open** means the data ended while the trade was still open (its P&L isn't final).\n"

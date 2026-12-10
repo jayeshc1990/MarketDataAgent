@@ -42,6 +42,7 @@ def load_daily(index_dir) -> pd.DataFrame:
         base = base.parent
     name = base.name
     frames = []
+    have = set()
     hist = base / "HISTORY" / f"{name}_1day.csv"
     if hist.exists():
         h = pd.read_csv(hist, parse_dates=["timestamp"])
@@ -53,7 +54,9 @@ def load_daily(index_dir) -> pd.DataFrame:
             both = hl.index.intersection(h.index)
             h.loc[both, ["high", "low"]] = hl.loc[both, ["high", "low"]]
         frames.append(h)
-    files = sorted((base / "INDEX").glob(f"{name}_INDEX_*_1min.csv"))
+        have = {x.date().isoformat() for x in h.index}
+    # HISTORY wins where both have a day, so only the INDEX days it lacks are read (much faster with years of files)
+    files = [p for p in sorted((base / "INDEX").glob(f"{name}_INDEX_*_1min.csv")) if p.name.split("_")[2] not in have]
     if files:
         f = pd.concat(pd.read_csv(p, parse_dates=["timestamp"]) for p in files).drop_duplicates("timestamp")
         f = f[f.timestamp.dt.time < pd.Timestamp("15:30").time()]

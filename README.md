@@ -198,6 +198,14 @@ market price of the exit candle (spot back through the level, near-target / trai
 for setups 6–7, at the option target premium `tp` = signal close + 1.5 × delta × spot points to the near-target exit
 (`SR_TP_DELTA_MULT`). Plain delta × points was hit far too early (delta grows as the option goes in the money); ×1.5
 makes `tp` a backstop that the spot exits normally beat.
+**Setup 9** (round level crossed on high volume, `run_round`): a 5-min spot candle closes across a round 100 level
+(above it → CE, below it → PE, bars closing 09:30–14:45) and that level's own option (25800 CE / 25800 PE) traded at
+least **4×** its usual volume on that candle (5-min volume vs the 30 minutes before). It buys the option **200 pts in
+the money** (25600 CE / 26000 PE) at the signal candle's close, same expiry rule as setup 6. Exit: option −5%; once the
+option has been +10% the stop moves to entry + 2; option +40%; or 14:45. One trade at a time. On 3 years of data
+(Nov 2023 – Nov 2026): 106 trades, +1,010 points after costs, profit factor 2.06, positive in 2024, 2025 and 2026.
+Settings: `R9_*` in `setups_backtest.py`. `analysis/backtest_report.py` runs setups 6–7 month by month over all data
+and writes day/month/year tables to `Data/BACKTEST/`.
 Each run can save its days to `Data/BACKTEST/setups_journal.csv`; re-running a day replaces it. The journal view
 hides the days each setup's rules were found on (28–30 Oct 2026 for 1–4, up to 11 Nov 2026 for 5–6). The same can be
 run by hand on combined option CSVs (Data explorer export format):
@@ -207,14 +215,15 @@ run by hand on combined option CSVs (Data explorer export format):
 
 ### Telegram BUY / SELL alerts
 
-`analysis/live_signals.py` sends setup 5 and 6 trades to Telegram as they happen. Every minute (09:00–14:59 IST,
+`analysis/live_signals.py` sends the trades of the setups in `config.yaml` → `signals.setups` (setups 6 and 9) to
+Telegram as they happen. Every minute (09:00–14:59 IST,
 25 s after the collector writes the minute) it replays today's collected data through the backtest code, so the
 alerts are exactly the backtest's trades:
 
 | Alert | When |
 |---|---|
 | 🟢 BUY | the 5-min candle with a setup signal has closed: contract, setup, level, spot, exit levels. The backtest buys at the high of the next 1-min candle |
-| 🔴 SELL | an alerted trade hits its exit (option −30, spot back through the level, spot at the next level, 14:45), with entry/exit prices and P&L |
+| 🔴 SELL | an alerted trade hits its exit (setup 6: option −30, spot back through the level, spot near the next level, 14:45; setup 9: option −5%, stop at entry + 2 after +10%, option +40%, 14:45), with entry/exit prices and P&L |
 | 📋 Summary | once after 14:50: the day's alerted trades and total net points |
 
 Install on the server (asks for the bot token, finds your chat id, sends a test message, installs the timer):

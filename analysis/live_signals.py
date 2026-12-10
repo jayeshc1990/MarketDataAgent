@@ -46,11 +46,13 @@ from market_agent.config import IST, PROJECT_ROOT, Config  # noqa: E402
 SUMMARY_AT = pd.Timedelta("14:50:00")
 TEST_SEND_GAP = 1.0      # seconds between test messages (Telegram allows ~20 a minute in a group)
 SYMBOL_RE = re.compile(r"^(?P<name>[A-Z]+)(?P<dd>\d{2})(?P<mon>[A-Z]{3})(?P<yy>\d{2})(?P<strike>\d+)(?P<type>CE|PE)$")
-SETUP_LABEL = {B.SR_SETUP: "Setup 5", B.SR6_SETUP: "Setup 6", B.SR7_SETUP: "Setup 7"}
+SETUP_LABEL = {B.SR_SETUP: "Setup 5", B.SR6_SETUP: "Setup 6", B.SR7_SETUP: "Setup 7", B.SR9_SETUP: "Setup 9"}
 EXIT_LABEL = {"option_stop": "option stop (-30)", "option_target": "option reached the target premium",
               "spot_back_through_level": "spot back through the level",
               "spot_at_next_level": "spot reached the next level", "forced_14:45": "14:45 square-off",
-              "trail_near_target": "spot turned back near the target"}
+              "trail_near_target": "spot turned back near the target",
+              "option_stop_5pct": "option stop (-5%)", "breakeven_stop": "stop at entry + 2 (after +10%)",
+              "option_target_40pct": "option target (+40%)"}
 NEAR_EXIT_SETUPS = {B.SR6_SETUP, B.SR7_SETUP}       # setups with the near-target exit (setups_backtest._sr_exit)
 FOOTER = "<i>Forward-test signal from your own rules, not investment advice.</i>"
 
@@ -121,6 +123,12 @@ def buy_message(setup, symbol, signal, detail, side, spot=None, spot_stop=None, 
     has_tp = tp is not None and pd.notna(tp)
     exits = [f"spot {below} {_num(spot_stop)}" if spot_stop is not None else None, target,
              f"option reaches {_num(tp, '.2f')}" if has_tp else None, "option 30 below entry", "14:45"]
+    if setup == B.SR9_SETUP:                 # setup 9: option-price exits only
+        px = signal_close if entry_px is None else entry_px
+        exits = [f"option {B.R9_STOP_PCT:.0f}% below entry ({_num(px * (1 - B.R9_STOP_PCT / 100), '.2f')})",
+                 f"once the option is +{B.R9_BE_TRIGGER_PCT:.0f}% ({_num(px * (1 + B.R9_BE_TRIGGER_PCT / 100), '.2f')}) "
+                 f"the stop moves to entry + {B.R9_BE_PLUS:.0f} ({_num(px + B.R9_BE_PLUS, '.2f')})",
+                 f"option +{B.R9_TARGET_PCT:.0f}% ({_num(px * (1 + B.R9_TARGET_PCT / 100), '.2f')})", "14:45"]
     lines += ["Exit if: " + " · ".join(x for x in exits if x), FOOTER]
     return "\n".join(lines)
 

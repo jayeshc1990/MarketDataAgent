@@ -1,5 +1,5 @@
 """Forward-test the NIFTY option setups on each day's data. Setups 1-4 are switched off (see ALL_SETUPS);
-setups 5 and 6 run.
+setups 5, 6, 7 and 9 run.
 
 Run from the dashboard (Backtest tab) or by hand on combined option CSVs (same columns as the
 Data explorer / Full_data export: timestamp, symbol, strike, type, open, high, low, close, oi,
@@ -46,6 +46,19 @@ Setup 7 - setup 6 + multi-day levels (analysis/levels.py):
   as "next level" for the room filter and the target. Needs daily history (fetch_history.py, else only
   the collector's few INDEX days); it doesn't run on uploaded CSVs.
 
+Setup 9 - round level crossed on high volume (own rules, see run_round):
+  Signal : a 5-min spot candle (from 09:15) closes above a round 100 level after the previous candle closed
+           below it -> CE; closes below one after the previous closed above it -> PE. Bars closing 09:30-14:45.
+  Volume : the level's own option (25800 CE when spot crosses up through 25,800; 25800 PE when it crosses
+           down) traded at least 4x its usual volume on that candle: the candle's 5-min volume vs the
+           average 1-min volume of the 30 minutes before it, x 5.
+  Trade  : the option 200 pts in the money (25600 CE / 26000 PE), same expiry rule as setup 6 (nearest
+           expiry >= 2 days away: next week's on Monday and Tuesday). Bought at the signal candle's close.
+  Exit   : option -5% (stop); once the option has been +10% the stop moves to entry + 2 (from the next
+           minute); option +40% (target); 14:45. One position at a time.
+  Found on 3 years of data (Nov 2023 - Nov 2026): 108 trades, +981 pts after costs, profit factor 2.0,
+  positive in 2024, 2025 and 2026. Live forward test from 11 Dec 2026.
+
 Days and expiries: the input can hold several expiries. Setups 1-5 use each day's nearest expiry (as
 collected before 2026-11-12, one expiry); setup 6 uses each day's nearest expiry >= 2 days away.
 """
@@ -78,10 +91,15 @@ SETUPS = {
 SR_SETUP = "5_sr_trend_pcr"
 SR6_SETUP = "6_sr_filtered_next_expiry"
 SR7_SETUP = "7_sr_daily_levels"
+SR9_SETUP = "9_round_level_volume"
 # Setups 1-4 lost money on every day after 30 Oct 2026, so they are switched off (2026-11-12); their code stays.
 # Add their names back here to run them again.
-ALL_SETUPS = [SR_SETUP, SR6_SETUP, SR7_SETUP]
+ALL_SETUPS = [SR_SETUP, SR6_SETUP, SR7_SETUP, SR9_SETUP]
 SR_FOUND_UNTIL = pd.Timestamp("2026-11-11").date()     # setups 5-7 were found on data up to this day
+R9_FOUND_UNTIL = pd.Timestamp("2026-12-10").date()     # setup 9 was found on data up to this day
+# setup 9 (run_round)
+R9_STEP, R9_TF, R9_VOL_MULT, R9_VOL_LOOKBACK, R9_ITM = 100, 5, 4.0, 30, 200
+R9_STOP_PCT, R9_BE_TRIGGER_PCT, R9_BE_PLUS, R9_TARGET_PCT = 5.0, 10.0, 2.0, 40.0
 SR6_MIN_DTE, SR6_MIN_PCR, SR6_MAX_DIST = 2, 0.05, 30
 # setups 6-7 exit (2026-11-17): target hit when spot's 1-min high/low comes within SR_NEAR_TARGET pts of it;
 # once spot is within SR_NEAR_ZONE pts of the target, exit if it falls SR_NEAR_TRAIL pts from its best
@@ -178,14 +196,31 @@ RES_LEVELS = ["oi_res", "pdh", "pdc", "orh", "dhi_prev"]
 EXPIRY_RE = re.compile(r"^[A-Z]+(\d{2}[A-Z]{3}\d{2})")
 
 
+_INDEX_CACHE = {}
+
+
+def index_days(index_dir, days, cols=None) -> pd.DataFrame:
+    """The INDEX 1-min files of `days` (dates) concatenated; each file is read once per process (re-read if it
+    changed). Reading only the needed days matters: with years of INDEX files a full read took seconds."""
+    fr = []
+    for day in sorted(set(days)):
+        for f in Path(index_dir).glob(f"*_INDEX_{day}_1min.csv"):
+            key = (str(f), f.stat().st_mtime, tuple(cols) if cols else None)
+            if key not in _INDEX_CACHE:
+                _INDEX_CACHE[key] = pd.read_csv(f, usecols=cols, parse_dates=["timestamp"])
+            fr.append(_INDEX_CACHE[key])
+    return pd.concat(fr, ignore_index=True) if fr else pd.DataFrame()
+
+
 def prev_day_levels(days, d: pd.DataFrame, index_dir=None) -> pd.DataFrame:
     """Previous trading day's spot high/low/close for each day, from the INDEX files when given (skipping
     frozen holiday files), else from the option data's own underlying_spot."""
     daily = None
-    if index_dir and Path(index_dir).exists():
-        frames = [pd.read_csv(f, parse_dates=["timestamp"]) for f in sorted(Path(index_dir).glob("*_INDEX_*_1min.csv"))]
-        if frames:
-            f = pd.concat(frames).drop_duplicates("timestamp")
+    if index_dir and Path(index_dir).exists() and len(days):
+        lo, hi = pd.Timestamp(min(days)) - pd.Timedelta(days=20), pd.Timestamp(max(days))
+        f = index_days(index_dir, [x.date() for x in pd.date_range(lo, hi)], ["timestamp", "high", "low", "close"])
+        if len(f):
+            f = f.drop_duplicates("timestamp")
             f = f[f.timestamp.dt.time < pd.Timestamp("15:30").time()]
             g = f.groupby(f.timestamp.dt.normalize())
             daily = g.agg(h=("high", "max"), l=("low", "min"), c=("close", "last"))[g.close.nunique() > 5]
@@ -320,12 +355,11 @@ def _sr_exit(g, e, c0, k, spot_stop, spot_target, near=False, tp=np.nan):
     return g.close.iat[-1], len(g) - 1, "data_end_open"
 
 
-def _spot_hl(index_dir) -> pd.DataFrame:
-    """Spot 1-min high/low from the collector's INDEX files (empty if there are none)."""
-    files = sorted(Path(index_dir).glob("*_INDEX_*_1min.csv")) if index_dir and Path(index_dir).exists() else []
-    if not files:
+def _spot_hl(index_dir, days=()) -> pd.DataFrame:
+    """Spot 1-min high/low of `days` from the collector's INDEX files (empty if there are none)."""
+    f = index_days(index_dir, days, ["timestamp", "high", "low"]) if index_dir and Path(index_dir).exists() else None
+    if f is None or f.empty:
         return pd.DataFrame(columns=["high", "low"])
-    f = pd.concat(pd.read_csv(p, usecols=["timestamp", "high", "low"], parse_dates=["timestamp"]) for p in files)
     return f.drop_duplicates("timestamp").set_index("timestamp")
 
 
@@ -347,7 +381,7 @@ def run_sr(d: pd.DataFrame, index_dir=None, min_pcr=0.0, max_dist=None, pending=
             lv = LV.levels_for(daily, day)
             extra[day] = list(zip(lv.name, lv.level))
     E = sr_events(M, extra)
-    hl = _spot_hl(index_dir) if near else None
+    hl = _spot_hl(index_dir, [x.date() for x in pd.to_datetime(d.day.unique())]) if near else None
     px = {}
     for key, g in d.groupby(["day", "symbol"]):
         g = g.reset_index(drop=True)
@@ -394,6 +428,103 @@ def run_sr(d: pd.DataFrame, index_dir=None, min_pcr=0.0, max_dist=None, pending=
     return pd.DataFrame(trades)
 
 
+def _spot_close(d: pd.DataFrame, index_dir=None) -> pd.Series:
+    """Spot close per minute: the INDEX files where they have the minute, else the options' underlying_spot."""
+    s = d.groupby("timestamp").underlying_spot.first()
+    if index_dir and Path(index_dir).exists():
+        fr = index_days(index_dir, pd.to_datetime(d.timestamp).dt.date.unique(), ["timestamp", "close"])
+        if len(fr):
+            i = fr.dropna().drop_duplicates("timestamp").set_index("timestamp").close
+            s = i.combine_first(s)
+    return s.dropna().sort_index()
+
+
+def _r9_exit(path: pd.DataFrame, entry: float):
+    """Setup 9 exit on the option's 1-min candles after entry: -5% stop, moved to entry + 2 once the option has
+    been +10% (from the next minute); +40% target; else the last candle (14:44 = the 14:45 square-off)."""
+    stop, tgt, moved = entry * (1 - R9_STOP_PCT / 100), entry * (1 + R9_TARGET_PCT / 100), False
+    lo, hi = path.low.values, path.high.values
+    for j in range(len(path)):
+        if lo[j] <= stop:
+            return stop, j, "breakeven_stop" if moved else "option_stop_5pct"
+        if hi[j] >= tgt:
+            return tgt, j, "option_target_40pct"
+        if not moved and hi[j] >= entry * (1 + R9_BE_TRIGGER_PCT / 100):
+            stop, moved = entry + R9_BE_PLUS, True
+    last = path.index[-1]
+    why = "forced_14:45" if last - last.normalize() >= FORCED_EXIT - pd.Timedelta("1min") else "data_end_open"
+    return path.close.iat[-1], len(path) - 1, why
+
+
+def run_round(raw: pd.DataFrame, index_dir=None, pending=None) -> pd.DataFrame:
+    """Setup 9 trades (see the module docstring). `pending` (a list) collects a signal on the data's last
+    minute (live: the alert goes out at the signal candle's close)."""
+    cols = ["timestamp", "strike", "type", "symbol", "close", "high", "low", "volume", "underlying_spot"]
+    if any(c not in raw for c in cols):
+        return pd.DataFrame()
+    d = select_chain(raw, SR6_MIN_DTE)
+    if d.empty:
+        return pd.DataFrame()
+    d = d[cols].copy()
+    d["timestamp"] = pd.to_datetime(d.timestamp)
+    d = d[d.timestamp.dt.strftime("%H:%M") <= "15:29"]
+    d["volume"] = pd.to_numeric(d.volume, errors="coerce").fillna(0)
+    spot = _spot_close(d, index_dir)
+    ser = {k: g.drop_duplicates("timestamp").set_index("timestamp").sort_index()
+           for k, g in d.groupby([d.timestamp.dt.date, "strike", "type"])}
+    last_ts = d.timestamp.max()
+    trades, free = [], pd.Timestamp.min
+    step, tf = R9_STEP, pd.Timedelta(minutes=R9_TF)
+    for day, sp in spot.groupby(spot.index.date):
+        start = pd.Timestamp(day) + pd.Timedelta("09:15:00")
+        sp = sp[sp.index >= start]
+        if len(sp) < 2:
+            continue
+        b = (sp.index - start) // tf
+        bc = sp.groupby(b).last()
+        bend = sp.index.to_series().groupby(b).max()
+        for i in range(1, len(bc)):
+            ts, c, p = bend.iat[i], bc.iat[i], bc.iat[i - 1]
+            if ts != start + tf * (int(bc.index[i]) + 1) - pd.Timedelta("1min"):
+                continue                                   # bar not complete (live: its last minute isn't in)
+            tod = ts - ts.normalize()
+            if tod < pd.Timedelta("09:30:00") or tod > FORCED_EXIT:
+                continue
+            up, dn = np.floor(c / step) * step, np.ceil(c / step) * step
+            for side, L, crossed in (("CE", up, p < up <= c), ("PE", dn, p > dn >= c)):
+                if not crossed or ts <= free:
+                    continue
+                lvl = ser.get((day, int(L), side))
+                if lvl is None or ts not in lvl.index:
+                    continue
+                v = lvl.volume.loc[ts - tf + pd.Timedelta("1min"): ts].sum()
+                avg = lvl.volume.loc[ts - tf - pd.Timedelta(minutes=R9_VOL_LOOKBACK) + pd.Timedelta("1min"):
+                                     ts - tf].mean() * R9_TF
+                if not (avg > 0) or v / avg < R9_VOL_MULT:
+                    continue
+                k = int(L - R9_ITM) if side == "CE" else int(L + R9_ITM)
+                tr = ser.get((day, k, side))
+                if tr is None or ts not in tr.index:
+                    continue
+                entry = float(tr.close.loc[ts])
+                detail = f"cross {'up' if side == 'CE' else 'down'} {L:.0f} · volume {v / avg:.1f}x"
+                if pending is not None and ts == last_ts:
+                    pending.append(dict(day=day, signal=ts, symbol=tr.symbol.iat[0], side=side, signal_close=entry,
+                                        spot=c, spot_stop=None, spot_target=None, sl=entry * (1 - R9_STOP_PCT / 100),
+                                        tp=entry * (1 + R9_TARGET_PCT / 100), detail=detail))
+                path = tr.loc[ts + pd.Timedelta("1min"): ts.normalize() + FORCED_EXIT - pd.Timedelta("1min")]
+                if path.empty:
+                    continue
+                exit_px, j, why = _r9_exit(path, entry)
+                free = path.index[j]
+                pnl = exit_px - entry
+                trades.append(dict(day=day, signal=ts, entry=ts, exit=path.index[j], symbol=tr.symbol.iat[0],
+                                   side=side, entry_px=round(entry, 2), exit_px=round(exit_px, 2), pnl=round(pnl, 2),
+                                   net=round(pnl - COST_PTS, 2), mins=int((path.index[j] - ts).total_seconds() // 60),
+                                   exit_reason=why, detail=detail))
+    return pd.DataFrame(trades)
+
+
 def select_chain(raw: pd.DataFrame, min_dte: int) -> pd.DataFrame:
     """Rows of each day's nearest expiry that is at least `min_dte` days away (expiry read from the symbol)."""
     if raw.empty:
@@ -408,7 +539,7 @@ def select_chain(raw: pd.DataFrame, min_dte: int) -> pd.DataFrame:
 def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None) -> pd.DataFrame:
     """All trades of all setups, one row per trade with a `setup` column. `index_dir` (the INDEX folder)
     gives setups 5-6 the previous day's high/low/close; without it they come from the data's own spot.
-    `pending` (a list) collects setup 5-7 signals on the last minute whose entry candle isn't there yet;
+    `pending` (a list) collects setup 5-7 and 9 signals on the data's last minute (live alerts);
     `missed` (a list) stays empty (kept for callers): every signal counts as bought at its close."""
     missing = [c for c in NEEDED if c not in raw]
     if missing:
@@ -428,9 +559,12 @@ def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None) -> 
         if SR7_SETUP in ALL_SETUPS and daily is not None and len(daily):
             out.append(run_sr(d6, index_dir, SR6_MIN_PCR, SR6_MAX_DIST, pending=p7, daily=daily, near=True,
                               missed=m7).assign(setup=SR7_SETUP))
+    p9 = []
+    if SR9_SETUP in ALL_SETUPS:
+        out.append(run_round(raw, index_dir, pending=p9).assign(setup=SR9_SETUP))
     tag = lambda rows, s: [dict(x, setup=s) for x in rows]
     if pending is not None:
-        pending += tag(p5, SR_SETUP) + tag(p6, SR6_SETUP) + tag(p7, SR7_SETUP)
+        pending += tag(p5, SR_SETUP) + tag(p6, SR6_SETUP) + tag(p7, SR7_SETUP) + tag(p9, SR9_SETUP)
     if missed is not None:
         missed += tag(m5, SR_SETUP) + tag(m6, SR6_SETUP) + tag(m7, SR7_SETUP)
     out = [t for t in out if len(t)]
@@ -443,7 +577,8 @@ def forward_only(j: pd.DataFrame) -> pd.DataFrame:
     """Journal rows from days after each setup's rule-finding days."""
     if j.empty:
         return j
-    found = np.where(j.setup.isin([SR_SETUP, SR6_SETUP, SR7_SETUP]), SR_FOUND_UNTIL, max(BASELINE_DAYS))
+    found = np.where(j.setup.isin([SR_SETUP, SR6_SETUP, SR7_SETUP]), SR_FOUND_UNTIL,
+                     np.where(j.setup == SR9_SETUP, R9_FOUND_UNTIL, max(BASELINE_DAYS)))
     return j[j.day.values > found]
 
 

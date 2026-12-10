@@ -86,9 +86,9 @@ greeks:
 # Bot token and chat id go in .env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
 signals:
   underlying: NIFTY
-  # setups from analysis/setups_backtest.py to alert on (5_sr_trend_pcr, 6_sr_filtered_next_expiry,
+  # setups from analysis/setups_backtest.py to alert on (5_sr_trend_pcr, 6_sr_filtered_next_expiry, 9_round_level_volume,
   # 7_sr_daily_levels - add 7 once its backtest on the daily history looks good)
-  setups: [6_sr_filtered_next_expiry]     # only setup 6 on Telegram (user's choice, 2026-11-18)
+  setups: [6_sr_filtered_next_expiry, 9_round_level_volume]     # setups 6 and 9 on Telegram (setup 9 added 2026-12-10)
   stale_minutes: 3        # don't send an alert older than this (e.g. after the server was down)
 
 # Trade Executor (separate service on this VPS that places the orders; spec: SIGNAL_SPEC 2026-11-18).
