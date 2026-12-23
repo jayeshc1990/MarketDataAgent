@@ -4,9 +4,10 @@ Runs once a minute in market hours (deploy/setup_signals.sh installs the timer).
 collected 1-min option data through the same backtest code, so the alerts follow the backtest exactly:
   BUY     a setup signal on the minute that just closed, at the signal candle's close (the recommended
           buy). It is never cancelled: the trade is tracked as bought at that price
-  SELL    an alerted trade hit its exit: option stop, option target (setups 6-7), spot back through the
-          level, spot near the next level / its trail, or 14:45
-  SUMMARY the day's alerted trades, once after 14:50
+  SELL    an alerted trade hit its exit: option stop, option target (setup 6), spot back through the
+          level, spot near the next level / its trail, or 14:45. Setup 12: spot through the engulfing
+          candle, its trail stop, or 15:15
+  SUMMARY the day's alerted trades, once after 14:50 (15:17 when setup 12 alerts)
 Sent alerts are remembered in <data_dir>/SIGNALS/<date>.json, so nothing is sent twice and a failed send
 is retried on the next run. Alerts older than `signals.stale_minutes` are not sent (e.g. after downtime).
 
@@ -14,9 +15,11 @@ Trade Executor (config `executor:`, client in market_agent/executor.py): for `ex
 also sends the trades to the executor on this VPS, which places the orders:
   NEW CALL/PUT  at the signal: reference @ signal close, sl and tp held at Zerodha as a GTT. Setup 6:
                 sl = signal close - 30, tp = signal close + 1.5 x delta x spot points to the near-target exit.
-                Setup 9: sl = -5%, tp = +40% of the signal close
-  UPDATE        setup 9: once the option has been +10%, sl = signal close + 2 (sent once)
+                Setup 9: sl = -5%, tp = +40% of the signal close. Setup 12: sl = -30% (safety only), no tp
+  UPDATE        setup 9: once the option has been +10%, sl = signal close + 2 (sent once). Setup 12: the trail
+                stop, each time a 15-min close raises it
   SELL          when the backtest exits on spot (back through the level, near the target, the trail) or 14:45.
+                Setup 12: spot through the engulfing candle; the executor itself squares off at 15:10.
                 Never for the fill: buying is the executor's job
 `GET /status` is read before every decision; a trade that ended at the executor (GTT stop, 15:10, manual
 exit) is noticed there. Executor events are posted to Telegram as well (if it is set up).
@@ -46,23 +49,27 @@ from market_agent import telegram  # noqa: E402
 from market_agent.config import IST, PROJECT_ROOT, Config  # noqa: E402
 
 SUMMARY_AT = pd.Timedelta("14:50:00")
+SUMMARY_AT_12 = pd.Timedelta("15:17:00")     # setup 12 holds until 15:15
+REPLAY_UNTIL = pd.Timedelta("15:20:00")      # same as the timer (deploy/marketdatasignals.timer)
 TEST_SEND_GAP = 1.0      # seconds between test messages (Telegram allows ~20 a minute in a group)
 SYMBOL_RE = re.compile(r"^(?P<name>[A-Z]+)(?P<dd>\d{2})(?P<mon>[A-Z]{3})(?P<yy>\d{2})(?P<strike>\d+)(?P<type>CE|PE)$")
-SETUP_LABEL = {B.SR_SETUP: "Setup 5", B.SR6_SETUP: "Setup 6", B.SR7_SETUP: "Setup 7", B.SR9_SETUP: "Setup 9"}
+SETUP_LABEL = {B.SR6_SETUP: "Setup 6", B.SR9_SETUP: "Setup 9", B.SR12_SETUP: "Setup 12"}
 EXIT_LABEL = {"option_stop": "option stop (-30)", "option_target": "option reached the target premium",
               "spot_back_through_level": "spot back through the level",
               "spot_at_next_level": "spot reached the next level", "forced_14:45": "14:45 square-off",
               "trail_near_target": "spot turned back near the target",
               "option_stop_5pct": "option stop (-5%)", "breakeven_stop": "stop at entry + 2 (after +10%)",
-              "option_target_40pct": "option target (+40%)"}
-NEAR_EXIT_SETUPS = {B.SR6_SETUP, B.SR7_SETUP}       # setups with the near-target exit (setups_backtest._sr_exit)
+              "option_target_40pct": "option target (+40%)",
+              "engulfing_candle_broken": "spot broke the engulfing candle",
+              "trail_stop_15min": f"trail stop (15-min close - {B.E12_TRAIL:.0f})", "forced_15:15": "15:15 square-off"}
+NEAR_EXIT_SETUPS = {B.SR6_SETUP}       # setups with the near-target exit (setups_backtest._sr_exit)
 FOOTER = "<i>Forward-test signal from your own rules, not investment advice.</i>"
 
 
 def settings() -> dict:
     s = Config(PROJECT_ROOT / "config.yaml").raw.get("signals") or {}
     return {"underlying": s.get("underlying", "NIFTY"),
-            "setups": s.get("setups", [B.SR_SETUP, B.SR6_SETUP]),
+            "setups": s.get("setups", [B.SR6_SETUP]),
             "stale": pd.Timedelta(minutes=int(s.get("stale_minutes", 3)))}
 
 
@@ -86,11 +93,12 @@ def load_day(root: Path, underlying: str, day) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def evaluate(raw: pd.DataFrame, index_dir: Path, armed: list = None):
+def evaluate(raw: pd.DataFrame, index_dir: Path, armed: list = None, errors: list = None):
     """(trades, pending signals, unfilled signals) from replaying `raw` through the backtest. `armed` (a list)
-    collects open setup-9 trades whose stop has moved to entry + 2."""
+    collects open trades whose stop has moved (setup 9: entry + 2, setup 12: the trail stop); `errors` the text
+    of a setup-12 failure."""
     pending, missed = [], []
-    return B.run_setups(raw, index_dir, pending=pending, missed=missed, armed=armed), pending, missed
+    return B.run_setups(raw, index_dir, pending=pending, missed=missed, armed=armed, errors=errors), pending, missed
 
 
 # ---------------------------------------------------------------- messages
@@ -132,6 +140,11 @@ def buy_message(setup, symbol, signal, detail, side, spot=None, spot_stop=None, 
                  f"once the option is +{B.R9_BE_TRIGGER_PCT:.0f}% ({_num(px * (1 + B.R9_BE_TRIGGER_PCT / 100), '.2f')}) "
                  f"the stop moves to entry + {B.R9_BE_PLUS:.0f} ({_num(px + B.R9_BE_PLUS, '.2f')})",
                  f"option +{B.R9_TARGET_PCT:.0f}% ({_num(px * (1 + B.R9_TARGET_PCT / 100), '.2f')})", "14:45"]
+    if setup == B.SR12_SETUP:                # setup 12: the spot stop is in `detail`; then a trail on the option
+        px = signal_close if entry_px is None else entry_px
+        exits = [f"spot goes {below} the engulfing candle's {'low' if side == 'CE' else 'high'}",
+                 f"trail stop: at each 15-min close SL = option close - {B.E12_TRAIL:.0f}, only once that is above "
+                 f"{_num(px, '.2f')}, never down", "15:15"]
     lines += ["Exit if: " + " · ".join(x for x in exits if x), FOOTER]
     return "\n".join(lines)
 
@@ -218,7 +231,7 @@ def process(trades: pd.DataFrame, pending: list, state: dict, now: pd.Timestamp,
         if t.exit_reason != "data_end_open" and k not in state["sell"]:
             send(sell_message(t))
             state["sell"][k] = {"exit": str(t.exit), "net": t.net}
-    if not state["summary"] and now - now.normalize() >= SUMMARY_AT:
+    if not state["summary"] and now - now.normalize() >= (SUMMARY_AT_12 if B.SR12_SETUP in setups else SUMMARY_AT):
         alerted = trades[[_key(t.setup, t.signal, t.symbol) in state["sell"] for t in trades.itertuples()]] \
             if len(trades) else trades
         send(summary_message(now.date(), alerted, setups))
@@ -235,7 +248,7 @@ def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Ti
             armed=()) -> dict:
     """Sends NEW / UPDATE / SELL signals to the executor for `ecfg["setups"]` and records them in state["exec"].
     `ex` is a market_agent.executor.Executor; `notify(text)` posts to Telegram (must not raise). `armed`: open
-    setup-9 trades whose stop has moved to entry + 2 (sent once as an UPDATE of the trade's sl)."""
+    trades whose stop has moved, sent as an UPDATE of the trade's sl (setup 9 once, setup 12 at every raise)."""
     book = state.setdefault("exec", {})
     setups, stale = ecfg["setups"], ecfg["stale"]
     live = {k: v for k, v in book.items() if v["state"] in ("sending", "open", "closing")}
@@ -271,7 +284,7 @@ def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Ti
             exits.setdefault(_key(t.setup, t.signal, t.symbol), EXIT_LABEL.get(t.exit_reason, t.exit_reason))
     if now - now.normalize() >= B.FORCED_EXIT:     # by the clock: the 14:45 candle isn't in the data yet
         for k, v in book.items():
-            if v["state"] == "open":
+            if v["state"] == "open" and k.split("|")[0] != B.SR12_SETUP:     # setup 12 holds on (15:10 there)
                 exits.setdefault(k, EXIT_LABEL["forced_14:45"])
     for k, why in exits.items():
         v = book.get(k)
@@ -291,11 +304,15 @@ def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Ti
             v.update(note=f"SELL refused: HTTP {a.http} {a.message}")
             notify(_exec_note(f"⚠️ SELL refused (HTTP {a.http}): {html.escape(a.message)}. Check the executor"))
 
-    # 2b. setup 9: the stop moved to entry + 2 after +10% -> UPDATE the trade's sl at the executor (once)
+    # 2b. the stop moved -> UPDATE the trade's sl at the executor. Setup 9: to entry + 2 after +10%, once.
+    #     Setup 12: the trail stop, each time it is higher than the last one sent
     for x in armed:
         k = _key(x["setup"], x["signal"], x["symbol"])
         v = book.get(k)
-        if x["setup"] not in setups or not v or v["state"] != "open" or held != v["trade_id"] or v.get("be_sl"):
+        if x["setup"] not in setups or not v or v["state"] != "open" or held != v["trade_id"]:
+            continue
+        trail = x["setup"] == B.SR12_SETUP
+        if (round(float(x["sl"]), 2) <= v.get("trail_sl", 0)) if trail else v.get("be_sl"):
             continue
         sig = X.update_signal(v["trade_id"], sl=x["sl"])
         try:
@@ -304,12 +321,16 @@ def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Ti
             notify(_exec_note(f"⚠️ stop update not delivered ({html.escape(str(e))}); retrying next minute"))
             continue
         if a.accepted:
-            v["be_sl"] = sig["sl"]
-            notify(_exec_note(f"🛡️ SL moved to entry + {B.R9_BE_PLUS:.0f} ({sig['sl']}): {html.escape(v['contract'])}"))
+            v["trail_sl" if trail else "be_sl"] = sig["sl"]
+            what = "SL raised to" if trail else f"SL moved to entry + {B.R9_BE_PLUS:.0f}"
+            notify(_exec_note(f"🛡️ {what} ({sig['sl']}): {html.escape(v['contract'])}"))
         elif a.http == 409 and "already closed" in a.message:
             v.update(state="closed", closed=str(now), note="closed at the executor before the stop update")
         else:
-            v["be_sl"] = f"refused: HTTP {a.http} {a.message}"
+            if trail:
+                v.update(trail_sl=sig["sl"], note=f"SL update refused: HTTP {a.http} {a.message}")
+            else:
+                v["be_sl"] = f"refused: HTTP {a.http} {a.message}"
             notify(_exec_note(f"⚠️ SL update refused (HTTP {a.http}): {html.escape(a.message)}. Check the executor"))
 
     # 3. entries: one trade at a time, only fresh signals
@@ -363,8 +384,8 @@ def run_once(dry_run: bool):
     tg_on = dry_run or telegram.configured()
     if not tg_on and not ecfg["enabled"]:
         sys.exit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing in .env (see market_agent/telegram.py)")
-    armed = []
-    trades, pending, missed = evaluate(raw, root / cfg["underlying"] / "INDEX", armed)
+    armed, errors = [], []
+    trades, pending, missed = evaluate(raw, root / cfg["underlying"] / "INDEX", armed, errors)
     path = state_path(root, now.date())
     state = load_state(path)
     sent = []
@@ -377,6 +398,10 @@ def run_once(dry_run: bool):
             except telegram.TelegramError as e:
                 print(f"telegram: {e}", flush=True)
 
+    if errors and not state.get("setup12_error"):       # once a day; the log has every one
+        notify(f"⚠️ <b>Setup 12 is not running</b>: {html.escape(errors[0])}. An open Setup 12 trade keeps its last SL "
+               "at the executor and is squared off there at 15:10")
+        state["setup12_error"] = str(now)
     if ecfg["enabled"] and not dry_run:   # orders first: they are the time-critical part
         try:
             execute(trades, pending, missed, state, now, X.Executor(ecfg["url"]), ecfg, notify, armed)
@@ -413,7 +438,7 @@ def replay(day: str, to_telegram: bool = False):
     state = {"buy": {}, "sell": {}, "skipped": {}, "unfilled": {}, "summary": False}
     for t in sorted(raw.timestamp.unique()):
         now = pd.Timestamp(t) + pd.Timedelta("1min 25s")     # timer runs 25 s after the minute's row is written
-        if now - now.normalize() > pd.Timedelta("15:00:00"):
+        if now - now.normalize() > REPLAY_UNTIL:
             break
         trades, pending, missed = evaluate(raw[raw.timestamp <= t], index_dir)
 

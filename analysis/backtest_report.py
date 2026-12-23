@@ -1,15 +1,14 @@
-"""Backtest setups 6 and 7 one month at a time over all collected/downloaded NIFTY options data and write
+"""Backtest setups 6, 9 and 12 one month at a time over all collected/downloaded NIFTY options data and write
 day-wise, month-wise and year-wise tables plus every trade.
 
     python analysis/backtest_report.py                         # all months in <data_dir>/NIFTY
     python analysis/backtest_report.py --from 2025-01 --to 2025-06
     python analysis/backtest_report.py --out Data/BACKTEST/report
 
-Each month is run on its own: only that month's days, from each day's two nearest expiries (setup 6-7 trade
-next week's expiry on the last days before expiry). The rules are exactly analysis/setups_backtest.py's.
+Each month is run on its own: only that month's days, from each day's two nearest expiries (setups 6 and 9 trade
+next week's expiry on the last days before expiry, setup 12 always). The rules are exactly analysis/setups_backtest.py's.
 
-Spot per day: <data_dir>/NIFTY/INDEX (read only; previous-day levels, spot high/low) and HISTORY (setup 7's
-daily levels). Trading days = the INDEX day files.
+Spot per day: <data_dir>/NIFTY/INDEX (read only; previous-day levels, spot candles). Trading days = the INDEX day files.
 
 Every run also updates <data_dir>/BACKTEST/monthwise_results.csv (one row per setup and month; a re-run
 month replaces its old rows), and <data_dir>/BACKTEST/trades_results.csv (every trade), so results from
@@ -30,8 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from analysis import data as D                      # noqa: E402
 from analysis import setups_backtest as B           # noqa: E402
 
-SETUPS = [B.SR6_SETUP, B.SR7_SETUP]
-LABEL = {B.SR6_SETUP: "Setup 6", B.SR7_SETUP: "Setup 7"}
+SETUPS = B.ALL_SETUPS
+LABEL = {B.SR6_SETUP: "Setup 6", B.SR9_SETUP: "Setup 9", B.SR12_SETUP: "Setup 12"}
 NAME = "NIFTY"
 
 
@@ -173,7 +172,7 @@ def main():
         except ImportError:                  # tabulate not installed
             return "```\n" + df.to_string(index=False) + "\n```"
 
-    lines = [f"# NIFTY setups 6 and 7 — backtest {months[0]} to {months[-1]}", "",
+    lines = [f"# NIFTY setups 6, 9 and 12 — backtest {months[0]} to {months[-1]}", "",
              f"Run one month at a time on {len(cal)} trading days with option data. Points per unit, after "
              f"{B.COST_PTS:g} points cost per trade. Rules: analysis/setups_backtest.py (bought at the signal "
              "close; exits at spot level, near-target / trail, option stop −30, option target premium, 14:45).", "",

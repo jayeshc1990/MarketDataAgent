@@ -86,18 +86,21 @@ greeks:
 # Bot token and chat id go in .env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
 signals:
   underlying: NIFTY
-  # setups from analysis/setups_backtest.py to alert on (5_sr_trend_pcr, 6_sr_filtered_next_expiry, 9_round_level_volume,
-  # 7_sr_daily_levels - add 7 once its backtest on the daily history looks good)
-  setups: [6_sr_filtered_next_expiry, 9_round_level_volume]     # setups 6 and 9 on Telegram (setup 9 added 2026-12-10)
+  # setups from analysis/setups_backtest.py to alert on: 6_sr_filtered_next_expiry, 9_round_level_volume,
+  # 12_engulfing_round_level
+  # setups 6, 9 and 12 on Telegram (setup 9 added 2026-12-10, setup 12 on 2026-12-23)
+  setups: [6_sr_filtered_next_expiry, 9_round_level_volume, 12_engulfing_round_level]
   stale_minutes: 3        # don't send an alert older than this (e.g. after the server was down)
 
 # Trade Executor (separate service on this VPS that places the orders; spec: SIGNAL_SPEC 2026-11-18).
 # The minute runner (analysis/live_signals.py, marketdatasignals timer) sends it NEW CALL/PUT at a setup's
-# signal (sl and tp held at Zerodha as a GTT; setup 9 also gets an UPDATE of its sl to entry + 2 after +10%)
+# signal (sl and tp held at Zerodha as a GTT; setup 9 also gets an UPDATE of its sl to entry + 2 after +10%,
+# setup 12 a safety sl of -30% and an UPDATE each time its trail stop rises)
 # and SELL at the setup's exit. Quantities,
 # accounts and paper/live mode are set on the executor, not here.
 executor:
   enabled: true
   url: http://162.35.172.36:8000   # executor's server; it accepts only this server's IP (74.50.64.172)
-  setups: [6_sr_filtered_next_expiry, 9_round_level_volume]     # setup 9 added 2026-12-10 (user's choice)
+  # setup 9 added 2026-12-10, setup 12 on 2026-12-23 (user's choice)
+  setups: [6_sr_filtered_next_expiry, 9_round_level_volume, 12_engulfing_round_level]
   stale_minutes: 3        # never send a NEW for a signal older than this

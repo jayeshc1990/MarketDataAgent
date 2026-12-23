@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the Telegram alerts: a timer that checks setups 5/6 every minute (09:00-14:59 IST, Mon-Fri)
+# Installs the Telegram alerts: a timer that checks the setups every minute (09:00-15:20 IST, Mon-Fri)
 # and sends BUY / SELL messages. Usage (from the project folder):  bash deploy/setup_signals.sh
 # The bot token and chat id are checked with Telegram before they are saved; a wrong one is asked again.
 set -euo pipefail

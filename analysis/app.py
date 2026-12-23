@@ -534,12 +534,8 @@ with tabs[7]:
 
 # ---------------------------------------------------------------- backtest (frozen setups)
 # plain names only: what each setup does is described under "Rules", not in its name
-_LABELS = {"1_no_limits": "Setup 1", "2_cooldown10": "Setup 2", "3_cooldown10_max5": "Setup 3",
-           "4_cooldown10_max3": "Setup 4", BT.SR_SETUP: "Setup 5", BT.SR6_SETUP: "Setup 6", BT.SR7_SETUP: "Setup 7",
-           BT.SR9_SETUP: "Setup 9"}
-SETUP_COLORS = dict(zip(_LABELS, ["#264653", "#2a9d8f", "#e9c46a", "#e76f51", "#6a4c93", "#8ab17d", "#d62828",
-                                  "#1d3557"]))
-SETUP_LABELS = {k: v for k, v in _LABELS.items() if k in BT.ALL_SETUPS}     # only the setups that run
+SETUP_LABELS = {BT.SR6_SETUP: "Setup 6", BT.SR9_SETUP: "Setup 9", BT.SR12_SETUP: "Setup 12"}
+SETUP_COLORS = {BT.SR6_SETUP: "#8ab17d", BT.SR9_SETUP: "#1d3557", BT.SR12_SETUP: "#ff7f0e"}
 
 
 @st.cache_data(show_spinner="Loading expiry data ...", max_entries=16)
@@ -556,11 +552,6 @@ def _bt_raw(days_sel) -> pd.DataFrame:
     parts = [_bt_options(str(root), underlying, e, D.files_signature(root / underlying / e)) for e in sorted(need)]
     parts = [p[p["date"].isin(days_sel)] for p in parts if not p.empty]
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
-
-
-@st.cache_data(show_spinner="Loading daily history ...", max_entries=4)
-def _daily(index_base: str, sig) -> pd.DataFrame:
-    return BT.LV.load_daily(index_base)                 # `sig` reloads it when HISTORY / INDEX files change
 
 
 @st.cache_data(show_spinner="Running the setups ...", max_entries=8)
@@ -612,30 +603,21 @@ with tabs[8]:
     st.subheader("Forward test of the setups")
     with st.expander("Rules and how to read this"):
         st.markdown(
-            "**Setups 1–4** (1-min momentum + writer flow) are **switched off**: they lost money on every day after "
-            "30 Oct. Older journal rows of theirs are ignored.\n\n"
+            "Setups 1–5 and 7 were removed on 23 Dec 2026; older journal rows of theirs are ignored.\n\n"
             "**Net** = points after 2 pts cost per trade (brokerage, STT, fees, GST, stamp, slippage).\n\n"
-            "**Setup 5:** support = biggest put-OI strike below "
+            "**Setup 6:** support = biggest put-OI strike below "
             "spot, previous day's low and close, first 15-min low, day's low so far; resistance = the same on the "
             "call / high side. On each 5-min spot candle (09:30–14:25) a **bounce** off support or a **breakout** "
             "above resistance → CE, a **rejection** or **breakdown** → PE, taken only if spot is on the trade's side "
-            "of the day's open, PCR since the open moved the trade's way and there are ≥ 40 pts to the next level. "
-            "ITM option (delta ≈ 0.62), **buy limit at the signal candle's close**, live on the next 1-min candle "
-            "(filled if it trades at or below that price, else the signal is skipped). Exit when spot goes 15 pts back "
-            "through the level, reaches the next level, the option falls 30, or at 14:45. One position at a time, "
-            "max 3 a day, **never on the expiry day** of the traded expiry. The **detail** column names the event.\n\n"
-            "**Setup 6:** same as 5, plus PCR since the open moved **≥ 0.05** the "
-            "trade's way, spot within **30 pts** of the level at the signal, and only expiries **≥ 2 days away** — "
+            "of the day's open and within **30 pts** of the level, PCR since the open moved **≥ 0.05** the trade's way "
+            "and there are ≥ 40 pts to the next level. ITM option (delta ≈ 0.62), bought at the signal candle's close. "
+            "Exit when spot goes 15 pts back through the level, near the next level (below), the option falls 30, or at "
+            "14:45. One position at a time, max 3 a day. Only expiries **≥ 2 days away**, "
             "so on **Monday and Tuesday it trades next week's expiry** (levels and PCR then come from that chain). "
-            "Days without a collected next expiry are skipped. **Exit (setups 6–7):** the target counts as hit "
+            "Days without a collected next expiry are skipped. **Target:** it counts as hit "
             f"when spot's 1-min high/low comes within **{BT.SR_NEAR_TARGET:.0f} pts** of it, and once spot has "
             f"been within **{BT.SR_NEAR_ZONE:.0f} pts** of the target, exit if spot falls "
             f"**{BT.SR_NEAR_TRAIL:.0f} pts** from its best (exit reason *trail_near_target*).\n\n"
-            "**Setup 7:** same as 6, with extra levels each tested as support and as "
-            "resistance: **daily EMAs 9 / 21 / 50 / 100 / 200**, previous **week's and month's high/low**, and "
-            "**swing zones** (daily swing highs/lows of the last year, merged within 0.25%). They also count as the "
-            "next level for the room filter and the target. Needs daily history (`fetch_history.py`); the levels "
-            "for a day are listed under *Multi-day levels* below.\n\n"
             "**Setup 9:** a 5-min spot candle closes **across a round 100 level** (above it → CE, below it → PE) "
             f"and that level's own option traded **≥ {BT.R9_VOL_MULT:.0f}× its usual volume** on that candle "
             "(vs the 30 minutes before). Buys the option **200 pts in the money** (e.g. 25600 CE when spot crosses "
@@ -643,35 +625,23 @@ with tabs[8]:
             f"**−{BT.R9_STOP_PCT:.0f}%**; once it has been **+{BT.R9_BE_TRIGGER_PCT:.0f}%** the stop moves to "
             f"**entry + {BT.R9_BE_PLUS:.0f}**; option **+{BT.R9_TARGET_PCT:.0f}%**; or 14:45. Found on 3 years of "
             f"data up to {BT.R9_FOUND_UNTIL:%d %b %Y}.\n\n"
+            "**Setup 12:** a **15-min engulfing candle** on spot (bullish → CE, bearish → PE, closing 09:44–14:29) with a "
+            f"body of **{BT.E12_BODY[0]}–{BT.E12_BODY[1]} pts** and no wick bigger than its body, touching a multiple of "
+            f"{BT.E12_LEVEL_STEP}. The candle before the pattern must not reach beyond it, and the close must be "
+            f"≥ {BT.E12_ROOM_DAY} pts from the day's high (CE) / low (PE) and ≥ {BT.E12_ROOM_100} pts before the next round "
+            f"100. Buys **next calendar week's** expiry, nearest strike ≥ {BT.E12_MIN_ITM} pts in the money. Exit: spot "
+            "beyond the engulfing candle's low / high; at each 15-min close the stop rises to **option close − "
+            f"{BT.E12_TRAIL:.0f}** (only once above entry); or 15:15. Found on data up to {BT.E12_FOUND_UNTIL:%d %b %Y}. "
+            "Not available for uploaded CSVs (it needs the INDEX files).\n\n"
             "- Times are 1-min candle start times. **signal** = candle whose close met the rules, **entry** = the "
             "next candle (limit filled at the signal candle's close), **exit** = candle where the exit rule hit.\n"
             "- **data_end_open** means the data ended while the trade was still open (its P&L isn't final).\n"
-            f"- Rules were found on data up to {BT.SR_FOUND_UNTIL:%d %b}; judge the setups on later days only.")
+            f"- Setup 6's rules were found on data up to {BT.SR_FOUND_UNTIL:%d %b %Y}; judge each setup on later days only.")
 
     # A fragment: picking days, running the backtest or using the journal reruns only this panel,
     # not the whole dashboard (all tabs and their charts), which made every click slow.
     @st.fragment
     def _backtest_panel():
-        with st.expander("Multi-day levels (setup 7)"):
-            daily = _daily(str(root / underlying), D.files_signature(root / underlying / "HISTORY", root / underlying / "INDEX"))
-            if daily.empty:
-                st.info("No daily history yet: run `fetch_history.py` on the server.")
-            else:
-                lv_day = st.date_input("Levels for", pd.Timestamp.now(tz="Asia/Kolkata").date(), key="lv_day")
-                lv = BT.LV.levels_for(daily, lv_day)
-                last = daily[daily.index < pd.Timestamp(lv_day)].close
-                if lv.empty or last.empty:
-                    st.info("No levels for that day.")
-                else:
-                    lv["vs_last_close"] = lv.level - last.iloc[-1]
-                    st.caption(f"From {len(daily[daily.index < pd.Timestamp(lv_day)])} daily candles "
-                               f"({daily.index[0]:%d %b %Y} – {last.index[-1]:%d %b %Y}); last close {last.iloc[-1]:,.2f}. "
-                               "Within 5% of it, lowest first.")
-                    st.dataframe(lv, hide_index=True, width="stretch",
-                                 column_config={"level": st.column_config.NumberColumn(format="%.2f"),
-                                                "vs_last_close": st.column_config.NumberColumn("vs last close",
-                                                                                               format="%+.0f")})
-
         src = st.radio("Data", ["Collected data", "Upload CSV files"], horizontal=True, key="bt_src")
         raw, bt_days = pd.DataFrame(), []
         if src.startswith("Collected"):
@@ -681,8 +651,8 @@ with tabs[8]:
             bt_days = st.multiselect("Days to test", trading_days, default=[d for d in sel_days if d in trading_days],
                                      key=f"bt_days_{underlying}", format_func=lambda d: d.strftime("%a %d %b"))
             st.caption("Each day uses its collected expiries at 1-min, all strikes (the sidebar expiry, strike range and "
-                       "candle don't matter here): setup 5 trades the nearest expiry, setups 6–7 the nearest one at least "
-                       "2 days away (next week's on Mon/Tue).")
+                       "candle don't matter here): setups 6 and 9 trade the nearest expiry at "
+                       "least 2 days away (next week's on Mon/Tue), setup 12 always next calendar week's.")
         else:
             ups = st.file_uploader("Combined option CSVs (Data explorer / Full_data export format)", type="csv",
                                    accept_multiple_files=True, key="bt_upload")

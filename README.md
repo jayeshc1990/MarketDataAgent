@@ -65,16 +65,13 @@ Runs today's session: logs in at 09:10, collects every minute until 15:40, does 
 
 ### Past index history
 
-`fetch_history.py` downloads as much NIFTY spot history as Angel One serves, for multi-day support/resistance
-levels: daily, 15-min, 5-min and 1-min candles into `Data/NIFTY/HISTORY/NIFTY_<1day|15min|5min|1min>.csv`.
+`fetch_history.py` downloads as much NIFTY spot history as Angel One serves, to study patterns
+and levels: daily, 15-min, 5-min and 1-min candles into `Data/NIFTY/HISTORY/NIFTY_<1day|15min|5min|1min>.csv`.
 Re-running fetches only what is missing (newer candles, then older ones until Angel One has none), and it saves
 after every request, so it can be stopped and resumed. It refuses to run in market hours (it would share the
 ~10-15 candle requests/min with the live collector) unless `--force`. Expired option contracts can't be
 downloaded, because Angel One only serves live tokens.
 
-`analysis/levels.py` turns the daily history into multi-day support/resistance levels for any day (daily EMAs
-9/21/50/100/200, previous week's and month's high/low, swing zones where daily highs/lows turned 2+ times in the
-last year). Setup 7 trades them, and the Backtest tab lists them under *Multi-day levels*.
 ```bash
 .venv/bin/python fetch_history.py                         # all intervals
 .venv/bin/python fetch_history.py --intervals ONE_DAY     # only daily candles
@@ -120,7 +117,7 @@ default in market hours (09:15–15:45 IST, weekdays) and switches off at the cl
 | Order flow | call-vs-put bid pressure and whether it leads spot moves (lead/lag correlation) |
 | Contract | one strike: candles, volume, OI, IV, delta, bid/ask ratio, CSV download |
 | Data explorer | every row in a sortable table: Excel-like column filters, or SQL (DuckDB) over `options` and `index_data`, with example queries and CSV download |
-| Backtest | runs the frozen option-buying setups (5, 6 and 7; 1–4 are switched off) on chosen days (or uploaded CSVs): trades, scoreboard, daily and cumulative net points; saves results to a forward-test journal |
+| Backtest | runs the frozen option-buying setups (6, 9 and 12) on chosen days (or uploaded CSVs): trades, scoreboard, daily and cumulative net points; saves results to a forward-test journal |
 
 Each tab has a "How to read this" note.
 
@@ -182,20 +179,18 @@ Run it locally against any copy of the data: `MDA_DATA_DIR=/path/to/Data streaml
 ### Backtest of the setups
 
 `analysis/setups_backtest.py` holds the rules (in its docstring) and runs them for the dashboard's Backtest tab:
-setups 1–4 (momentum + writer flow, 1-min; switched off in `ALL_SETUPS` after losing on every day since 30 Oct,
-code kept) and setup 5 (support/resistance + day trend + PCR since the open,
-5-min events, never on the expiry day of the traded expiry; previous-day levels come from `Data/NIFTY/INDEX`), and
-setup 6 (setup 5 + PCR since open ≥ 0.05 + entry within 30 pts of the level, trading only expiries at least 2 days
-away, so next week's expiry on Monday and Tuesday). The collector keeps two expiries (`options.NIFTY.expiries: 2`)
-so that next week's contracts exist on those days. Setup 7 is setup 6 plus the multi-day levels from
-`analysis/levels.py` (daily EMAs, previous week/month high/low, swing zones). Setups 6–7 exit at the target
-as soon as spot's 1-min high/low comes within 5 pts of it, and once spot has been within 20 pts of the target
-they exit if it falls 10 pts from its best (`SR_NEAR_TARGET`, `SR_NEAR_ZONE`, `SR_NEAR_TRAIL`). In the tab, each chosen day uses
-its own collected expiries.
-Setups 5–7 buy at the signal candle's close (the recommended price) on the next candle, and every signal counts as
-bought: live, a sent BUY is never cancelled, because the executor handles the real fill. Exits are sold at the
-market price of the exit candle (spot back through the level, near-target / trail, 14:45), at the stop (−30) or,
-for setups 6–7, at the option target premium `tp` = signal close + 1.5 × delta × spot points to the near-target exit
+setups 6, 9 and 12 (1–5 and 7 were removed on 23 Dec 2026; their code is in the git history). In the tab, each
+chosen day uses its own collected expiries.
+**Setup 6** (support/resistance + day trend + PCR, `run_sr`): 5-min bounce / breakout / rejection / breakdown at a level,
+spot on the trade's side of the day's open and within 30 pts of the level, PCR since the open ≥ 0.05 the trade's way,
+≥ 40 pts to the next level. It trades only expiries at least 2 days away, so next week's expiry on Monday and Tuesday; the
+collector keeps two expiries (`options.NIFTY.expiries: 2`) so that those contracts exist. Previous-day levels come from
+`Data/NIFTY/INDEX`. It exits at the target as soon as spot's 1-min high/low comes within 5 pts of it, and once spot has
+been within 20 pts of the target it exits if it falls 10 pts from its best (`SR_NEAR_TARGET`, `SR_NEAR_ZONE`,
+`SR_NEAR_TRAIL`). It buys at the signal candle's close (the recommended price) on the next candle, and every signal counts
+as bought: live, a sent BUY is never cancelled, because the executor handles the real fill. Exits are sold at the
+market price of the exit candle (spot back through the level, near-target / trail, 14:45), at the stop (−30) or
+at the option target premium `tp` = signal close + 1.5 × delta × spot points to the near-target exit
 (`SR_TP_DELTA_MULT`). Plain delta × points was hit far too early (delta grows as the option goes in the money); ×1.5
 makes `tp` a backstop that the spot exits normally beat.
 **Setup 9** (round level crossed on high volume, `run_round`): a 5-min spot candle closes across a round 100 level
@@ -204,10 +199,18 @@ least **4×** its usual volume on that candle (5-min volume vs the 30 minutes be
 the money** (25600 CE / 26000 PE) at the signal candle's close, same expiry rule as setup 6. Exit: option −5%; once the
 option has been +10% the stop moves to entry + 2; option +40%; or 14:45. One trade at a time. On 3 years of data
 (Nov 2023 – Nov 2026): 106 trades, +1,010 points after costs, profit factor 2.06, positive in 2024, 2025 and 2026.
-Settings: `R9_*` in `setups_backtest.py`. `analysis/backtest_report.py` runs setups 6–7 month by month over all data
+Settings: `R9_*` in `setups_backtest.py`.
+**Setup 12** (15-min engulfing candle at a round level, `run_engulf`): a bullish (→ CE) or bearish (→ PE) engulfing
+candle on 15-min spot, closing 09:44–14:29, body 30–70 pts, no wick bigger than its body, touching a multiple of 50.
+The candle before the pattern must not reach beyond it, and the close must be ≥ 20 pts from the day's high / low and
+≥ 30 pts before the next round 100. It buys **next calendar week's** expiry, nearest strike ≥ 80 pts in the money. Exit:
+spot beyond the engulfing candle's low (CE) / high (PE); at each 15-min close the stop rises to option close − 10, only
+once that is above entry; or 15:15. On 3 years of data (Nov 2023 – 19 Nov 2026): 109 trades, +1,106 points after costs,
+profit factor 2.0. Settings: `E12_*`. It needs the INDEX files, so not uploaded CSVs. Full write-up of setups 9 and 12:
+`docs/SUCCESSFUL_STRATEGIES.md`. `analysis/backtest_report.py` runs setups 6, 9 and 12 month by month over all data
 and writes day/month/year tables to `Data/BACKTEST/`.
 Each run can save its days to `Data/BACKTEST/setups_journal.csv`; re-running a day replaces it. The journal view
-hides the days each setup's rules were found on (28–30 Oct 2026 for 1–4, up to 11 Nov 2026 for 5–6). The same can be
+hides the days each setup's rules were found on (up to 11 Nov 2026 for 6, 10 Dec 2026 for 9, 22 Dec 2026 for 12). The same can be
 run by hand on combined option CSVs (Data explorer export format):
 ```bash
 .venv/bin/python analysis/setups_backtest.py Full_data.csv [more.csv ...]   # --no-save, --journal PATH, --index-dir PATH
@@ -215,16 +218,16 @@ run by hand on combined option CSVs (Data explorer export format):
 
 ### Telegram BUY / SELL alerts
 
-`analysis/live_signals.py` sends the trades of the setups in `config.yaml` → `signals.setups` (setups 6 and 9) to
-Telegram as they happen. Every minute (09:00–14:59 IST,
+`analysis/live_signals.py` sends the trades of the setups in `config.yaml` → `signals.setups` (setups 6, 9 and 12) to
+Telegram as they happen. Every minute (09:00–15:20 IST,
 25 s after the collector writes the minute) it replays today's collected data through the backtest code, so the
 alerts are exactly the backtest's trades:
 
 | Alert | When |
 |---|---|
-| 🟢 BUY | the 5-min candle with a setup signal has closed: contract, setup, level, spot, exit levels. The backtest buys at the high of the next 1-min candle |
-| 🔴 SELL | an alerted trade hits its exit (setup 6: option −30, spot back through the level, spot near the next level, 14:45; setup 9: option −5%, stop at entry + 2 after +10%, option +40%, 14:45), with entry/exit prices and P&L |
-| 📋 Summary | once after 14:50: the day's alerted trades and total net points |
+| 🟢 BUY | the 5-min candle (setup 12: 15-min) with a setup signal has closed: contract, setup, level, spot, exit levels. The backtest buys at the high of the next 1-min candle |
+| 🔴 SELL | an alerted trade hits its exit (setup 6: option −30, spot back through the level, spot near the next level, 14:45; setup 9: option −5%, stop at entry + 2 after +10%, option +40%, 14:45; setup 12: spot through the engulfing candle, trail stop, 15:15), with entry/exit prices and P&L |
+| 📋 Summary | once after 15:17 (14:50 without setup 12): the day's alerted trades and total net points |
 
 Install on the server (asks for the bot token, finds your chat id, sends a test message, installs the timer):
 ```bash
@@ -245,13 +248,14 @@ and put the group's chat id (negative, from `--find-chat`) in `TELEGRAM_CHAT_ID`
 
 This agent is the brain; the **Trade Executor** (its own server, `http://162.35.172.36:8000`; it accepts only this server's IP, `74.50.64.172`) places
 the orders at Zerodha. The same minute runner sends it signals in the executor's format (SIGNAL_SPEC,
-2026-11-18) for the setups in `config.yaml` → `executor.setups` (setups 6 and 9):
+2026-11-18) for the setups in `config.yaml` → `executor.setups` (setups 6, 9 and 12):
 
 | When | Signal |
 |---|---|
-| a signal's 5-min candle closes | `NEW` `CALL`/`PUT`, contract `NIFTY 25300 CE (17 NOV 2026) @ <signal close>`, Zerodha holds `sl` and `tp` as a GTT. Setup 6: `sl` = signal close − 30, `tp` = the option target premium. Setup 9: `sl` = −5%, `tp` = +40% of the signal close |
+| a signal's 5-min candle closes | `NEW` `CALL`/`PUT`, contract `NIFTY 25300 CE (17 NOV 2026) @ <signal close>`, Zerodha holds `sl` and `tp` as a GTT. Setup 6: `sl` = signal close − 30, `tp` = the option target premium. Setup 9: `sl` = −5%, `tp` = +40% of the signal close. Setup 12: `sl` = −30% (a safety stop no backtest trade reached; without an `sl` the executor would set its own 5%), no `tp` |
 | setup 9's option has been +10% | `UPDATE` with `sl` = signal close + 2 (sent once; Zerodha's GTT then holds the moved stop) |
-| the backtest exits (setup 6: spot back through the level, target / near-target trail; setup 9: −5%, entry + 2, +40%; 14:45) | `SELL` with the trade's `trade_id` (a `409 already closed` after a GTT exit is fine) |
+| setup 12: a 15-min close raises the trail stop | `UPDATE` with `sl` = option close − 10 |
+| the backtest exits (setup 6: spot back through the level, target / near-target trail; setup 9: −5%, entry + 2, +40%; 14:45; setup 12: spot through the engulfing candle, the trail stop. The executor squares setup 12 off itself at 15:10) | `SELL` with the trade's `trade_id` (a `409 already closed` after a GTT exit is fine) |
 | the buy doesn't fill at the signal close | nothing: a sent `NEW` is never cancelled (the fill is the executor's job) |
 
 - `GET /status` is read before every decision: one trade at a time (a signal while the executor holds a trade
