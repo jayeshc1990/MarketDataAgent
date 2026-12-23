@@ -53,7 +53,7 @@ extras:
 #   option_types: CE and/or PE
 options:
   NIFTY:
-    expiries: 2                 # this week + next week (setup 6 trades next week's expiry on Mon/Tue)
+    expiries: 2                 # this week + next week (setup 9 trades next week's on Mon/Tue, setup 12 always)
     strikes_each_side: 5        # 11 strikes: ATM +/- 500 points
     strike_multiple: 100
     option_types: [CE, PE]
@@ -86,10 +86,9 @@ greeks:
 # Bot token and chat id go in .env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
 signals:
   underlying: NIFTY
-  # setups from analysis/setups_backtest.py to alert on: 6_sr_filtered_next_expiry, 9_round_level_volume,
-  # 12_engulfing_round_level
-  # setups 6, 9 and 12 on Telegram (setup 9 added 2026-12-10, setup 12 on 2026-12-23)
-  setups: [6_sr_filtered_next_expiry, 9_round_level_volume, 12_engulfing_round_level]
+  # setups from analysis/setups_backtest.py to alert on: 9_round_level_volume, 12_engulfing_round_level
+  # (setup 9 added 2026-12-10, setup 12 on 2026-12-23; setup 6 removed 2026-12-23)
+  setups: [9_round_level_volume, 12_engulfing_round_level]
   stale_minutes: 3        # don't send an alert older than this (e.g. after the server was down)
 
 # Trade Executor (separate service on this VPS that places the orders; spec: SIGNAL_SPEC 2026-11-18).
@@ -102,5 +101,5 @@ executor:
   enabled: true
   url: http://162.35.172.36:8000   # executor's server; it accepts only this server's IP (74.50.64.172)
   # setup 9 added 2026-12-10, setup 12 on 2026-12-23 (user's choice)
-  setups: [6_sr_filtered_next_expiry, 9_round_level_volume, 12_engulfing_round_level]
+  setups: [9_round_level_volume, 12_engulfing_round_level]
   stale_minutes: 3        # never send a NEW for a signal older than this

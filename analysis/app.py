@@ -534,8 +534,8 @@ with tabs[7]:
 
 # ---------------------------------------------------------------- backtest (frozen setups)
 # plain names only: what each setup does is described under "Rules", not in its name
-SETUP_LABELS = {BT.SR6_SETUP: "Setup 6", BT.SR9_SETUP: "Setup 9", BT.SR12_SETUP: "Setup 12"}
-SETUP_COLORS = {BT.SR6_SETUP: "#8ab17d", BT.SR9_SETUP: "#1d3557", BT.SR12_SETUP: "#ff7f0e"}
+SETUP_LABELS = {BT.SR9_SETUP: "Setup 9", BT.SR12_SETUP: "Setup 12"}
+SETUP_COLORS = {BT.SR9_SETUP: "#1d3557", BT.SR12_SETUP: "#ff7f0e"}
 
 
 @st.cache_data(show_spinner="Loading expiry data ...", max_entries=16)
@@ -544,8 +544,8 @@ def _bt_options(root: str, underlying: str, expiry: str, sig) -> pd.DataFrame:
 
 
 def _bt_raw(days_sel) -> pd.DataFrame:
-    """1-min rows for the chosen days from each day's two nearest collected expiries (setup 6 needs the
-    second one on Mon/Tue); run_setups picks the right expiry per setup."""
+    """1-min rows for the chosen days from each day's two nearest collected expiries (setup 9 needs the
+    second one on Mon/Tue, setup 12 always); run_setups picks the right expiry per setup."""
     need = set()
     for d in days_sel:
         need.update(sorted(e for e in expiries if e >= d.isoformat())[:2])
@@ -603,25 +603,12 @@ with tabs[8]:
     st.subheader("Forward test of the setups")
     with st.expander("Rules and how to read this"):
         st.markdown(
-            "Setups 1–5 and 7 were removed on 23 Dec 2026; older journal rows of theirs are ignored.\n\n"
+            "Setups 1–7 were removed on 23 Dec 2026; older journal rows of theirs are ignored.\n\n"
             "**Net** = points after 2 pts cost per trade (brokerage, STT, fees, GST, stamp, slippage).\n\n"
-            "**Setup 6:** support = biggest put-OI strike below "
-            "spot, previous day's low and close, first 15-min low, day's low so far; resistance = the same on the "
-            "call / high side. On each 5-min spot candle (09:30–14:25) a **bounce** off support or a **breakout** "
-            "above resistance → CE, a **rejection** or **breakdown** → PE, taken only if spot is on the trade's side "
-            "of the day's open and within **30 pts** of the level, PCR since the open moved **≥ 0.05** the trade's way "
-            "and there are ≥ 40 pts to the next level. ITM option (delta ≈ 0.62), bought at the signal candle's close. "
-            "Exit when spot goes 15 pts back through the level, near the next level (below), the option falls 30, or at "
-            "14:45. One position at a time, max 3 a day. Only expiries **≥ 2 days away**, "
-            "so on **Monday and Tuesday it trades next week's expiry** (levels and PCR then come from that chain). "
-            "Days without a collected next expiry are skipped. **Target:** it counts as hit "
-            f"when spot's 1-min high/low comes within **{BT.SR_NEAR_TARGET:.0f} pts** of it, and once spot has "
-            f"been within **{BT.SR_NEAR_ZONE:.0f} pts** of the target, exit if spot falls "
-            f"**{BT.SR_NEAR_TRAIL:.0f} pts** from its best (exit reason *trail_near_target*).\n\n"
             "**Setup 9:** a 5-min spot candle closes **across a round 100 level** (above it → CE, below it → PE) "
             f"and that level's own option traded **≥ {BT.R9_VOL_MULT:.0f}× its usual volume** on that candle "
             "(vs the 30 minutes before). Buys the option **200 pts in the money** (e.g. 25600 CE when spot crosses "
-            "up through 25,800), same expiry rule as setup 6, at the signal candle's close. Exit: option "
+            "up through 25,800) of the nearest expiry **≥ 2 days away**, at the signal candle's close. Exit: option "
             f"**−{BT.R9_STOP_PCT:.0f}%**; once it has been **+{BT.R9_BE_TRIGGER_PCT:.0f}%** the stop moves to "
             f"**entry + {BT.R9_BE_PLUS:.0f}**; option **+{BT.R9_TARGET_PCT:.0f}%**; or 14:45. Found on 3 years of "
             f"data up to {BT.R9_FOUND_UNTIL:%d %b %Y}.\n\n"
@@ -634,9 +621,9 @@ with tabs[8]:
             f"{BT.E12_TRAIL:.0f}** (only once above entry); or 15:15. Found on data up to {BT.E12_FOUND_UNTIL:%d %b %Y}. "
             "Not available for uploaded CSVs (it needs the INDEX files).\n\n"
             "- Times are 1-min candle start times. **signal** = candle whose close met the rules, **entry** = the "
-            "next candle (limit filled at the signal candle's close), **exit** = candle where the exit rule hit.\n"
+            "same candle (bought at its close), **exit** = candle where the exit rule hit.\n"
             "- **data_end_open** means the data ended while the trade was still open (its P&L isn't final).\n"
-            f"- Setup 6's rules were found on data up to {BT.SR_FOUND_UNTIL:%d %b %Y}; judge each setup on later days only.")
+            "- Judge each setup only on days after the data its rules were found on.")
 
     # A fragment: picking days, running the backtest or using the journal reruns only this panel,
     # not the whole dashboard (all tabs and their charts), which made every click slow.
@@ -651,7 +638,7 @@ with tabs[8]:
             bt_days = st.multiselect("Days to test", trading_days, default=[d for d in sel_days if d in trading_days],
                                      key=f"bt_days_{underlying}", format_func=lambda d: d.strftime("%a %d %b"))
             st.caption("Each day uses its collected expiries at 1-min, all strikes (the sidebar expiry, strike range and "
-                       "candle don't matter here): setups 6 and 9 trade the nearest expiry at "
+                       "candle don't matter here): setup 9 trades the nearest expiry at "
                        "least 2 days away (next week's on Mon/Tue), setup 12 always next calendar week's.")
         else:
             ups = st.file_uploader("Combined option CSVs (Data explorer / Full_data export format)", type="csv",
@@ -697,9 +684,9 @@ with tabs[8]:
         if journal.empty:
             st.info(f"Nothing saved yet. Run a backtest with *Save* ticked. Journal file: `{jpath}`")
         else:
-            fwd_only = st.toggle(f"Only days after the rule-finding days (after {BT.SR_FOUND_UNTIL:%d %b})", value=True,
+            fwd_only = st.toggle("Only days after each setup's rule-finding days", value=True,
                                  key="bt_fwd")
-            jv = journal[journal.setup.isin(BT.ALL_SETUPS)]       # switched-off setups' old rows stay hidden
+            jv = journal[journal.setup.isin(BT.ALL_SETUPS)]       # removed setups' old rows stay hidden
             jv = BT.forward_only(jv) if fwd_only else jv
             if jv.empty:
                 st.info("No forward-test days saved yet. Turn the toggle off to see the baseline days.")

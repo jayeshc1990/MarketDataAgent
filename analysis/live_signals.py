@@ -4,22 +4,20 @@ Runs once a minute in market hours (deploy/setup_signals.sh installs the timer).
 collected 1-min option data through the same backtest code, so the alerts follow the backtest exactly:
   BUY     a setup signal on the minute that just closed, at the signal candle's close (the recommended
           buy). It is never cancelled: the trade is tracked as bought at that price
-  SELL    an alerted trade hit its exit: option stop, option target (setup 6), spot back through the
-          level, spot near the next level / its trail, or 14:45. Setup 12: spot through the engulfing
-          candle, its trail stop, or 15:15
+  SELL    an alerted trade hit its exit. Setup 9: option stop -5% / entry + 2, option target +40%, or
+          14:45. Setup 12: spot through the engulfing candle, its trail stop, or 15:15
   SUMMARY the day's alerted trades, once after 14:50 (15:17 when setup 12 alerts)
 Sent alerts are remembered in <data_dir>/SIGNALS/<date>.json, so nothing is sent twice and a failed send
 is retried on the next run. Alerts older than `signals.stale_minutes` are not sent (e.g. after downtime).
 
 Trade Executor (config `executor:`, client in market_agent/executor.py): for `executor.setups` the same run
 also sends the trades to the executor on this VPS, which places the orders:
-  NEW CALL/PUT  at the signal: reference @ signal close, sl and tp held at Zerodha as a GTT. Setup 6:
-                sl = signal close - 30, tp = signal close + 1.5 x delta x spot points to the near-target exit.
+  NEW CALL/PUT  at the signal: reference @ signal close, sl and tp held at Zerodha as a GTT.
                 Setup 9: sl = -5%, tp = +40% of the signal close. Setup 12: sl = -30% (safety only), no tp
   UPDATE        setup 9: once the option has been +10%, sl = signal close + 2 (sent once). Setup 12: the trail
                 stop, each time a 15-min close raises it
-  SELL          when the backtest exits on spot (back through the level, near the target, the trail) or 14:45.
-                Setup 12: spot through the engulfing candle; the executor itself squares off at 15:10.
+  SELL          when the backtest exits. Setup 9: its stop, target or 14:45. Setup 12: spot through
+                the engulfing candle; the executor itself squares off at 15:10.
                 Never for the fill: buying is the executor's job
 `GET /status` is read before every decision; a trade that ended at the executor (GTT stop, 15:10, manual
 exit) is noticed there. Executor events are posted to Telegram as well (if it is set up).
@@ -53,23 +51,19 @@ SUMMARY_AT_12 = pd.Timedelta("15:17:00")     # setup 12 holds until 15:15
 REPLAY_UNTIL = pd.Timedelta("15:20:00")      # same as the timer (deploy/marketdatasignals.timer)
 TEST_SEND_GAP = 1.0      # seconds between test messages (Telegram allows ~20 a minute in a group)
 SYMBOL_RE = re.compile(r"^(?P<name>[A-Z]+)(?P<dd>\d{2})(?P<mon>[A-Z]{3})(?P<yy>\d{2})(?P<strike>\d+)(?P<type>CE|PE)$")
-SETUP_LABEL = {B.SR6_SETUP: "Setup 6", B.SR9_SETUP: "Setup 9", B.SR12_SETUP: "Setup 12"}
-EXIT_LABEL = {"option_stop": "option stop (-30)", "option_target": "option reached the target premium",
-              "spot_back_through_level": "spot back through the level",
-              "spot_at_next_level": "spot reached the next level", "forced_14:45": "14:45 square-off",
-              "trail_near_target": "spot turned back near the target",
+SETUP_LABEL = {B.SR9_SETUP: "Setup 9", B.SR12_SETUP: "Setup 12"}
+EXIT_LABEL = {"forced_14:45": "14:45 square-off",
               "option_stop_5pct": "option stop (-5%)", "breakeven_stop": "stop at entry + 2 (after +10%)",
               "option_target_40pct": "option target (+40%)",
               "engulfing_candle_broken": "spot broke the engulfing candle",
               "trail_stop_15min": f"trail stop (15-min close - {B.E12_TRAIL:.0f})", "forced_15:15": "15:15 square-off"}
-NEAR_EXIT_SETUPS = {B.SR6_SETUP}       # setups with the near-target exit (setups_backtest._sr_exit)
 FOOTER = "<i>Forward-test signal from your own rules, not investment advice.</i>"
 
 
 def settings() -> dict:
     s = Config(PROJECT_ROOT / "config.yaml").raw.get("signals") or {}
     return {"underlying": s.get("underlying", "NIFTY"),
-            "setups": s.get("setups", [B.SR6_SETUP]),
+            "setups": s.get("setups", B.ALL_SETUPS),
             "stale": pd.Timedelta(minutes=int(s.get("stale_minutes", 3)))}
 
 
@@ -77,7 +71,7 @@ def exec_settings() -> dict:
     raw = Config(PROJECT_ROOT / "config.yaml").raw
     e, s = raw.get("executor") or {}, raw.get("signals") or {}
     return {"enabled": bool(e.get("enabled", False)), "url": e.get("url", X.DEFAULT_URL),
-            "setups": e.get("setups", [B.SR6_SETUP]),
+            "setups": e.get("setups", B.ALL_SETUPS),
             "stale": pd.Timedelta(minutes=int(e.get("stale_minutes", s.get("stale_minutes", 3))))}
 
 
@@ -111,8 +105,8 @@ def _num(x, fmt=",.0f"):
     return format(x, fmt) if pd.notna(x) else "-"
 
 
-def buy_message(setup, symbol, signal, detail, side, spot=None, spot_stop=None, spot_target=None,
-                signal_close=None, entry=None, entry_px=None, tp=None) -> str:
+def buy_message(setup, symbol, signal, detail, side, spot=None, signal_close=None, entry=None,
+                entry_px=None) -> str:
     below = "below" if side == "CE" else "above"
     lines = [f"🟢 <b>BUY {html.escape(contract(symbol))}</b>",
              f"{SETUP_LABEL.get(setup, setup)} · {html.escape(detail)}"]
@@ -123,29 +117,17 @@ def buy_message(setup, symbol, signal, detail, side, spot=None, spot_stop=None, 
                   "(tracked as bought at this price)"]
     else:   # the alert comes late: the entry candle has already closed
         lines.append(f"Signal {signal:%H:%M} · tracked as bought {entry:%H:%M} @ {entry_px:.2f}")
-    has_target = spot_target is not None and pd.notna(spot_target)
-    k = 1 if side == "CE" else -1
-    if setup in NEAR_EXIT_SETUPS and has_target:
-        target = (f"spot touches {_num(spot_target - k * B.SR_NEAR_TARGET)} (target {_num(spot_target)}) · "
-                  f"after spot gets within {B.SR_NEAR_ZONE:.0f} of target, if it falls {B.SR_NEAR_TRAIL:.0f} "
-                  "from its best")
-    else:
-        target = f"spot reaches {_num(spot_target)}" if has_target else None
-    has_tp = tp is not None and pd.notna(tp)
-    exits = [f"spot {below} {_num(spot_stop)}" if spot_stop is not None else None, target,
-             f"option reaches {_num(tp, '.2f')}" if has_tp else None, "option 30 below entry", "14:45"]
+    px, exits = signal_close if entry_px is None else entry_px, []
     if setup == B.SR9_SETUP:                 # setup 9: option-price exits only
-        px = signal_close if entry_px is None else entry_px
         exits = [f"option {B.R9_STOP_PCT:.0f}% below entry ({_num(px * (1 - B.R9_STOP_PCT / 100), '.2f')})",
                  f"once the option is +{B.R9_BE_TRIGGER_PCT:.0f}% ({_num(px * (1 + B.R9_BE_TRIGGER_PCT / 100), '.2f')}) "
                  f"the stop moves to entry + {B.R9_BE_PLUS:.0f} ({_num(px + B.R9_BE_PLUS, '.2f')})",
                  f"option +{B.R9_TARGET_PCT:.0f}% ({_num(px * (1 + B.R9_TARGET_PCT / 100), '.2f')})", "14:45"]
     if setup == B.SR12_SETUP:                # setup 12: the spot stop is in `detail`; then a trail on the option
-        px = signal_close if entry_px is None else entry_px
         exits = [f"spot goes {below} the engulfing candle's {'low' if side == 'CE' else 'high'}",
                  f"trail stop: at each 15-min close SL = option close - {B.E12_TRAIL:.0f}, only once that is above "
                  f"{_num(px, '.2f')}, never down", "15:15"]
-    lines += ["Exit if: " + " · ".join(x for x in exits if x), FOOTER]
+    lines += ["Exit if: " + " · ".join(exits), FOOTER]
     return "\n".join(lines)
 
 
@@ -215,8 +197,8 @@ def process(trades: pd.DataFrame, pending: list, state: dict, now: pd.Timestamp,
         if now - p["signal"] > stale:
             state["skipped"][k] = "stale signal"
             continue
-        send(buy_message(p["setup"], p["symbol"], p["signal"], p["detail"], p["side"], p["spot"], p["spot_stop"],
-                         p["spot_target"], signal_close=p["signal_close"], tp=p.get("tp")))
+        send(buy_message(p["setup"], p["symbol"], p["signal"], p["detail"], p["side"], p["spot"],
+                         signal_close=p["signal_close"]))
         state["buy"][k] = str(now)
     for t in trades[trades.setup.isin(setups)].itertuples() if len(trades) else []:
         k = _key(t.setup, t.signal, t.symbol)
