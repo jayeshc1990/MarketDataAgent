@@ -6,6 +6,7 @@ NIFTY option-buying strategies that made money in our backtests. Last updated: 2
 |---|---|---|---|---|---|
 | [Setup 9](#setup-9--round-level-break-with-high-volume) | Spot breaks a round 100 on high option volume | 106 | 28% | **+1,010** | Rules locked. In the live code (Telegram + Trade Executor) |
 | [Setup 12](#setup-12--15-minute-engulfing-near-a-round-level) | 15-minute engulfing candle at a multiple of 50 | 109 | 69% | **+1,106** | Rules locked. In the live code from 23 Dec 2026 (Telegram + Trade Executor) |
+| [Setup 13](#setup-13--15-minute-morning--evening-star-with-a-doji) | 15-minute morning / evening star with a doji | 128 | 40% (28% at zero) | **+1,389** (before costs) | Rules fixed 23 Dec 2026. In the live code (Telegram + Trade Executor); newest and least proven |
 | [Both together](#both-setups-together) | One trade at a time | 213 | 49% | **+2,162** | |
 
 **How to read the numbers**
@@ -139,6 +140,43 @@ One trade at a time, whichever signals first. They overlapped only twice in 3 ye
 - `setup12_findings.md` – full Setup 12 test history
 - Setup 9 code: `analysis/setups_backtest.py` (`run_round`)
 - Setup 12 code: `analysis/setups_backtest.py` (`run_engulf`); research copy in `Data\STRATEGIES\setup12_code\`
+
+---
+
+## Setup 13 – 15-minute morning / evening star with a doji
+
+**Idea:** a strong candle, a pause (doji), then a clean candle the other way: the move often turns for about an hour.
+
+### Entry – all of these must be true (15-minute spot candles)
+| # | Candle | CALL (morning star) | PUT (evening star) |
+|---|---|---|---|
+| 1 | First | Red, body at least 20 points | Green, body at least 20 points |
+| 2 | Middle (doji) | Body at most 15% of its own high-low range and at most 30% of the first body | Same |
+| 3 | Third | Green, closes at or above the middle of the first body | Red, closes at or below the middle of the first body |
+| 4 | Third, wicks | Neither wick is bigger than half its own body | Same |
+
+- **Expiry:** always next calendar week's. **Strike:** multiple of 100, nearest one at least 80 points ITM.
+- **Time:** at the close of the third candle, 09:59 to 14:59 (10:00 to 15:00 on the clock). One trade at a time.
+
+### Exit
+1. **Main SL (on spot):** spot goes below the doji's low (CALL) or above its high (PUT).
+2. **Protect:** once the option has been up 15 points, SL = buying price.
+3. **Time:** 60 minutes after the signal, or 15:15 (live: the executor squares off at 15:10).
+4. **No target, no trail.** Live only: a safety stop 30% below entry; the deepest backtest dip was 26%.
+
+### Results (points before costs, 20 Nov 2023 to 22 Dec 2026)
+| 2023 (Nov-Dec) | 2024 | 2025 | 2026 (to 22 Dec) | Total |
+|---|---|---|---|---|
+| +2 | +242 | +680 | +466 | **+1,389** |
+
+- 51 winners, 36 at zero, 41 losers. Average win +45, average loss -23. Profit factor 2.5, worst losing stretch 168 points.
+
+### Weak points
+- Rules were chosen on this same data; no new days have been tested yet.
+- Without the best 5 trades the total is +556.
+
+### Tested and rejected
+Fixed targets, 5-minute candles, trailing SLs, tighter option SLs, leaving early when losing. Details: `Data\BACKTEST\setup13_findings.md`.
 
 ---
 

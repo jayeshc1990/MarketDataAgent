@@ -1,4 +1,4 @@
-"""Forward-test the NIFTY option setups (9 and 12) on each day's data. Setups 1-7 were removed on
+"""Forward-test the NIFTY option setups (9, 12 and 13) on each day's data. Setups 1-7 were removed on
 23 Dec 2026 (their code is in the git history).
 
 Run from the dashboard (Backtest tab) or by hand on combined option CSVs (same columns as the
@@ -36,6 +36,20 @@ Setup 12 - 15-min engulfing candle at a round level (own rules, see run_engulf):
   Found on data up to 22 Dec 2026 (Nov 2023 - 19 Nov 2026: 109 trades, +1,106 pts after costs, profit factor 2.0).
   Needs the INDEX files (spot high/low), so it doesn't run on uploaded CSVs.
 
+Setup 13 - 15-min morning / evening star with a doji (own rules, see run_star):
+  Signal : three 15-min spot candles in a row, the third closing 09:59-14:59. The first has a body >= 20 pts; the
+           middle one is a doji (body <= 15% of its high-low range and <= 30% of the first body); the third has the
+           opposite colour to the first, closes at or past the middle of the first body, and its bigger wick is at
+           most half its own body. Red-doji-green = morning star -> CE, green-doji-red = evening star -> PE.
+  Trade  : next calendar week's expiry, nearest multiple-of-100 strike at least 80 pts in the money, bought at the
+           third candle's close. One position at a time.
+  Exit   : spot below the doji's low (CE) / above its high (PE); once the option has been +15 pts the stop is the
+           buy price (from the next minute); 60 minutes after the signal; 15:15. No target, no trail.
+           Live, the executor also holds a safety stop 30% below entry (the deepest backtest dip was 26%) and
+           squares off at 15:10.
+  Found on data up to 22 Dec 2026 (Nov 2023 - Dec 2026: 128 trades, +1,389 pts before costs, profit factor 2.5).
+  Needs the INDEX files, like setup 12.
+
 Days and expiries: the input can hold several expiries; each setup picks its own per day.
 """
 import re
@@ -51,7 +65,8 @@ FORCED_EXIT = pd.Timedelta("14:45:00")
 COST_PTS = 2.0   # brokerage + STT + exchange + GST + stamp + ~1 pt slippage, per round trip
 SR9_SETUP = "9_round_level_volume"
 SR12_SETUP = "12_engulfing_round_level"
-ALL_SETUPS = [SR9_SETUP, SR12_SETUP]
+SR13_SETUP = "13_star_doji"
+ALL_SETUPS = [SR9_SETUP, SR12_SETUP, SR13_SETUP]
 R9_FOUND_UNTIL = pd.Timestamp("2026-12-10").date()     # setup 9 was found on data up to this day
 # setup 9 (run_round)
 R9_MIN_DTE = 2                                          # nearest expiry at least this many days away
@@ -63,6 +78,12 @@ E12_BODY, E12_FIRST_BODY, E12_LEVEL_STEP, E12_MIN_ITM = (30, 70), 5, 50, 80
 E12_ROOM_DAY, E12_ROOM_100, E12_TRAIL = 20, 30, 10.0
 E12_LAST_SIGNAL, E12_LAST_MINUTE = 315, 360             # no signal after 14:30; out on the 15:15 candle
 E12_SAFETY_SL_PCT = 30.0                                # live only: the stop the executor holds at Zerodha
+# setup 13 (run_star)
+S13_FOUND_UNTIL = pd.Timestamp("2026-12-22").date()    # setup 13 was found on data up to this day
+S13_FIRST_BODY, S13_MID_BODY, S13_DOJI, S13_COVER, S13_WICK = 20, 0.30, 0.15, 0.50, 0.50
+S13_MIN_ITM, S13_BE_TRIGGER, S13_HOLD = 80, 15.0, 60    # points, points, minutes
+S13_LAST_SIGNAL, S13_LAST_MINUTE = 344, 360             # no signal after 15:00; out on the 15:15 candle
+S13_SAFETY_SL_PCT = 30.0                                # live only: the stop the executor holds at Zerodha
 NEEDED = ["timestamp", "symbol", "strike", "type", "high", "low", "close", "volume", "underlying_spot"]
 EXPIRY_RE = re.compile(r"^[A-Z]+(\d{2}[A-Z]{3}\d{2})")
 _INDEX_CACHE = {}
@@ -259,6 +280,18 @@ def _e12_exit(path: pd.DataFrame, spot: pd.DataFrame, entry: float, side: str, s
     return path.close.iat[-1], len(path) - 1, why, sl
 
 
+def _next_week_chain(raw: pd.DataFrame) -> pd.DataFrame:
+    """The option rows of next calendar week's expiry with `day`, `m` (minutes since 09:15) and `exp`."""
+    d = raw[["timestamp", "strike", "type", "symbol", "close", "high", "low"]].copy()
+    d["timestamp"] = pd.to_datetime(d.timestamp)
+    d = d.dropna(subset=["close", "high", "low"])
+    d["day"] = d.timestamp.dt.normalize()
+    d["m"] = d.timestamp.dt.hour * 60 + d.timestamp.dt.minute - 555
+    d["exp"] = pd.to_datetime(d.symbol.str.extract(EXPIRY_RE)[0], format="%d%b%y")
+    monday = d.day - pd.to_timedelta(d.day.dt.weekday, unit="D")
+    return d[(d.exp - monday).dt.days.between(7, 13)]
+
+
 def run_engulf(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> pd.DataFrame:
     """Setup 12 trades (see the module docstring). Needs the INDEX files (spot high/low), so it gives nothing for
     uploaded CSVs. `pending` (a list) collects a signal on the data's last minute (live alerts). `armed` (a list)
@@ -266,14 +299,7 @@ def run_engulf(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> p
     cols = ["timestamp", "strike", "type", "symbol", "close", "high", "low"]
     if any(c not in raw for c in cols) or raw.empty or not index_dir or not Path(index_dir).exists():
         return pd.DataFrame()
-    d = raw[cols].copy()
-    d["timestamp"] = pd.to_datetime(d.timestamp)
-    d = d.dropna(subset=["close", "high", "low"])
-    d["day"] = d.timestamp.dt.normalize()
-    d["m"] = d.timestamp.dt.hour * 60 + d.timestamp.dt.minute - 555
-    d["exp"] = pd.to_datetime(d.symbol.str.extract(EXPIRY_RE)[0], format="%d%b%y")
-    monday = d.day - pd.to_timedelta(d.day.dt.weekday, unit="D")
-    d = d[(d.exp - monday).dt.days.between(7, 13)]                       # next calendar week's expiry
+    d = _next_week_chain(raw)
     last_ts = pd.to_datetime(raw.timestamp).max()
     trades = []
     for day, g in d.groupby("day"):
@@ -321,6 +347,96 @@ def run_engulf(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> p
     return pd.DataFrame(trades)
 
 
+def _star_setup(cs: pd.DataFrame, b: int) -> dict:
+    """The setup-13 trade when the 15-min candles b-2, b-1, b are a star with a doji, or None."""
+    if any(i not in cs.index or cs.n.at[i] < 14 for i in (b - 2, b - 1, b)):
+        return None
+    f, mid, x = cs.loc[b - 2], cs.loc[b - 1], cs.loc[b]
+    k = 1 if x.c > x.o else -1                                                     # +1 morning -> CE, -1 evening -> PE
+    first, doji, body = (f.o - f.c) * k, abs(mid.c - mid.o), (x.c - x.o) * k
+    if not (first >= S13_FIRST_BODY and body > 0 and doji <= S13_MID_BODY * first
+            and doji <= S13_DOJI * max(mid.h - mid.l, 0.01)):
+        return None
+    if (x.c - (f.c + k * S13_COVER * first)) * k < 0:                              # closes past half the first body
+        return None
+    if max(x.h - max(x.o, x.c), min(x.o, x.c) - x.l) > S13_WICK * body:            # a clean third candle
+        return None
+    stop = mid.l if k > 0 else mid.h
+    if (x.c - stop) * k <= 0:
+        return None
+    strike = np.floor((x.c - S13_MIN_ITM) / 100) * 100 if k > 0 else np.ceil((x.c + S13_MIN_ITM) / 100) * 100
+    return dict(side="CE" if k > 0 else "PE", stop=stop, strike=int(strike), spot=x.c)
+
+
+def _s13_exit(path: pd.DataFrame, spot: pd.DataFrame, entry: float, side: str, stop: float, m0: int):
+    """Setup 13 exit on the option's 1-min candles after entry at minute `m0`: the buy price once the option has been
+    +15 (from the next minute), spot through the doji's low / high, 60 minutes, else the last candle.
+    Returns (exit price, row, reason, stop moved)."""
+    moved, ce = False, side == "CE"
+    s = spot.set_index("m")[["low", "high"]].reindex(range(375)).ffill()
+    lo, hi = s.low.values, s.high.values
+    for j, r in enumerate(path.itertuples()):
+        if moved and r.low <= entry:
+            return min(entry, r.high), j, "stop_at_buy_price", moved
+        if (lo[r.m] < stop) if ce else (hi[r.m] > stop):
+            return r.close, j, "doji_broken", moved
+        if r.m >= m0 + S13_HOLD:
+            return r.close, j, "time_60min", moved
+        if r.high >= entry + S13_BE_TRIGGER - 1e-6:
+            moved = True
+    why = "forced_15:15" if path.m.iat[-1] >= S13_LAST_MINUTE else "data_end_open"
+    return path.close.iat[-1], len(path) - 1, why, moved
+
+
+def run_star(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> pd.DataFrame:
+    """Setup 13 trades (see the module docstring). Needs the INDEX files, like setup 12. `pending` (a list) collects a
+    signal on the data's last minute (live alerts). `armed` (a list) collects trades still open at the data's end
+    whose stop has moved to the buy price (live: sent to the executor)."""
+    cols = ["timestamp", "strike", "type", "symbol", "close", "high", "low"]
+    if any(c not in raw for c in cols) or raw.empty or not index_dir or not Path(index_dir).exists():
+        return pd.DataFrame()
+    d = _next_week_chain(raw)
+    last_ts = pd.to_datetime(raw.timestamp).max()
+    trades = []
+    for day, g in d.groupby("day"):
+        g = g[g.exp == g.exp.min()]
+        spot = _spot_ohlc(index_dir, day.date())
+        if spot.empty:
+            continue
+        spot = spot[spot.m <= int((min(last_ts, day + pd.Timedelta("15:29:00")) - day).total_seconds() // 60) - 555]
+        cs, free = _candles15(spot), -1
+        ser = {k: x.drop_duplicates("m").sort_values("m") for k, x in g.groupby(["strike", "type"])}
+        for b in cs.index:
+            m = int(b) * 15 + 14
+            if m > S13_LAST_SIGNAL or m < free or cs["last"].at[b] != m:
+                continue
+            s = _star_setup(cs, b)
+            opt = ser.get((s["strike"], s["side"])) if s else None
+            if opt is None or m not in opt.m.values:
+                continue
+            ts, entry = day + pd.Timedelta(minutes=m + 555), float(opt.close[opt.m == m].iat[0])
+            bull = s["side"] == "CE"
+            detail = (f"{'morning' if bull else 'evening'} star {ts - pd.Timedelta('44min'):%H:%M}-{ts:%H:%M} "
+                      f"· SL: spot {'below' if bull else 'above'} {s['stop']:.2f} (doji)")
+            if pending is not None and ts == last_ts:
+                pending.append(dict(day=day.date(), signal=ts, symbol=opt.symbol.iat[0], side=s["side"],
+                                    signal_close=entry, spot=s["spot"], spot_stop=s["stop"], spot_target=None,
+                                    sl=entry * (1 - S13_SAFETY_SL_PCT / 100), tp=None, detail=detail))
+            path = opt[(opt.m > m) & (opt.m <= S13_LAST_MINUTE)]
+            if path.empty:
+                continue
+            exit_px, j, why, moved = _s13_exit(path, spot, entry, s["side"], s["stop"], m)
+            if armed is not None and why == "data_end_open" and moved:
+                armed.append(dict(day=day.date(), signal=ts, symbol=opt.symbol.iat[0], side=s["side"], entry_px=entry,
+                                  sl=entry))
+            free, pnl, out = int(path.m.iat[j]), exit_px - entry, path.timestamp.iat[j]
+            trades.append(dict(day=day.date(), signal=ts, entry=ts, exit=out, symbol=opt.symbol.iat[0], side=s["side"],
+                               entry_px=round(entry, 2), exit_px=round(exit_px, 2), pnl=round(pnl, 2),
+                               net=round(pnl - COST_PTS, 2), mins=int((out - ts).total_seconds() // 60),
+                               exit_reason=why, detail=detail))
+    return pd.DataFrame(trades)
+
+
 def select_chain(raw: pd.DataFrame, min_dte: int) -> pd.DataFrame:
     """Rows of each day's nearest expiry that is at least `min_dte` days away (expiry read from the symbol)."""
     if raw.empty:
@@ -334,33 +450,38 @@ def select_chain(raw: pd.DataFrame, min_dte: int) -> pd.DataFrame:
 
 def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None, armed=None, errors=None) -> pd.DataFrame:
     """All trades of all setups, one row per trade with a `setup` column. `index_dir` (the INDEX folder)
-    gives the spot candles; without it setup 9 uses the data's own spot and setup 12 finds nothing.
+    gives the spot candles; without it setup 9 uses the data's own spot and setups 12 and 13 find nothing.
     `pending` (a list) collects signals on the data's last minute (live alerts);
     `missed` (a list) stays empty (kept for callers): every signal counts as bought at its close.
-    `armed` (a list) collects open trades whose stop has moved: setup 9 to entry + 2, setup 12's trail stop.
-    `errors` (a list) collects the text of a setup-12 failure, which never stops setup 9."""
+    `armed` (a list) collects open trades whose stop has moved: setup 9 to entry + 2, setup 12's trail stop,
+    setup 13 to entry.
+    `errors` (a list) collects (setup, text) of a setup 12 or 13 failure, which never stops the other setups."""
     missing = [c for c in NEEDED if c not in raw]
     if missing:
         raise ValueError(f"missing columns: {', '.join(missing)}")
     out = []
     p9, a9 = [], []
     out.append(run_round(raw, index_dir, pending=p9, armed=a9).assign(setup=SR9_SETUP))
-    if armed is not None:
-        armed += [dict(x, setup=SR9_SETUP) for x in a9]
-    p12, a12 = [], []
-    try:
-        out.append(run_engulf(raw, index_dir, pending=p12, armed=a12).assign(setup=SR12_SETUP))
-    except Exception as e:      # a problem here must never stop the exits of setup 9's live trades
-        p12, a12 = [], []
-        if errors is not None:
-            errors.append(f"{type(e).__name__}: {e}")
-        print("setup 12 failed, setup 9 goes on:", file=sys.stderr)
-        traceback.print_exc()
-    if armed is not None:
-        armed += [dict(x, setup=SR12_SETUP) for x in a12]
     tag = lambda rows, s: [dict(x, setup=s) for x in rows]
     if pending is not None:
-        pending += tag(p9, SR9_SETUP) + tag(p12, SR12_SETUP)
+        pending += tag(p9, SR9_SETUP)
+    if armed is not None:
+        armed += tag(a9, SR9_SETUP)
+    for name, run in ((SR12_SETUP, run_engulf), (SR13_SETUP, run_star)):
+        p, a = [], []
+        try:
+            t = run(raw, index_dir, pending=p, armed=a).assign(setup=name)
+        except Exception as e:  # a problem here must never stop the exits of the other setups' live trades
+            if errors is not None:
+                errors.append((name, f"{type(e).__name__}: {e}"))
+            print(f"{name} failed, the other setups go on:", file=sys.stderr)
+            traceback.print_exc()
+            continue
+        out.append(t)
+        if pending is not None:
+            pending += tag(p, name)
+        if armed is not None:
+            armed += tag(a, name)
     out = [t for t in out if len(t)]
     cols = ["setup", "day", "signal", "entry", "exit", "symbol", "side", "entry_px", "exit_px", "pnl", "net", "mins",
             "exit_reason", "detail"]
@@ -371,7 +492,7 @@ def forward_only(j: pd.DataFrame) -> pd.DataFrame:
     """Journal rows from days after each setup's rule-finding days."""
     if j.empty:
         return j
-    found = np.where(j.setup == SR12_SETUP, E12_FOUND_UNTIL, R9_FOUND_UNTIL)
+    found = np.select([j.setup == SR12_SETUP, j.setup == SR13_SETUP], [E12_FOUND_UNTIL, S13_FOUND_UNTIL], R9_FOUND_UNTIL)
     return j[j.day.values > found]
 
 
