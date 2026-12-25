@@ -7,7 +7,8 @@ NIFTY option-buying strategies that made money in our backtests. Last updated: 2
 | [Setup 9](#setup-9--round-level-break-with-high-volume) | Spot breaks a round 100 on high option volume | 106 | 28% | **+1,010** | Rules locked. In the live code (Telegram + Trade Executor) |
 | [Setup 12](#setup-12--15-minute-engulfing-near-a-round-level) | 15-minute engulfing candle at a multiple of 50 | 109 | 69% | **+1,106** | Rules locked. In the live code from 23 Dec 2026 (Telegram + Trade Executor) |
 | [Setup 13](#setup-13--15-minute-morning--evening-star-with-a-doji) | 15-minute morning / evening star with a doji | 128 | 40% (28% at zero) | **+1,389** (before costs) | Rules fixed 23 Dec 2026. In the live code (Telegram + Trade Executor) |
-| [Setup 14](#setup-14--15-minute-range-broken-by-1230) | 15-minute sideways range broken by 12:30 | 162 | 40% | **+2,199** (before costs) | Rules fixed 25 Dec 2026. In the live code (Telegram + Trade Executor); newest and least proven |
+| [Setup 14](#setup-14--15-minute-range-broken-by-1230) | 15-minute sideways range broken by 12:30 | 162 | 40% | **+2,199** (before costs) | Rules fixed 25 Dec 2026. In the live code (Telegram + Trade Executor); little proven |
+| [Setup 15](#setup-15--9--26-ema-cross-scalp) | 9 / 26 EMA cross on 5-minute candles, a scalp | 156 | 33% | **+1,877** (before costs) | Rules fixed 25 Dec 2026. In the live code (Telegram + Trade Executor); newest and least proven |
 | [Both together](#both-setups-together) | One trade at a time | 213 | 49% | **+2,162** | |
 
 **How to read the numbers**
@@ -222,6 +223,44 @@ Fixed targets, 5-minute candles, trailing SLs, tighter option SLs, leaving early
 
 ### Tested and rejected
 Buying the retest, trailing SLs, a second entry after the SL, managing on 5-minute candles, leaving within 2 hours. Details: `Data\BACKTEST\setup14_range_breakout_findings.md`.
+
+---
+
+## Setup 15 – 9 / 26 EMA cross (scalp)
+
+**Idea:** a strong 5-minute candle that turns the short trend, taken only when the market still has room to move and option sellers agree. Two of three trades lose a little; the winners make 18%.
+
+### Entry – all of these must be true (5-minute spot candles)
+| # | Rule | Detail |
+|---|---|---|
+| 1 | Cross | EMA 9 crosses EMA 26 on this candle: up = CALL, down = PUT (EMAs of the closes, carried on over the days) |
+| 2 | Strong candle | Body above 20 points in that direction |
+| 3 | Time | The candle closes from 09:20 to 15:00 |
+| 4 | Not fast already | ATR(14) before the candle is at most 13.8% of the average daily range of the last 10 trading days |
+| 5 | Opening gap | Not more than 20 points (at NIFTY 25,000) against the trade |
+| 6 | PCR | OI put-call ratio of the nearest expiry (strikes within 1,000 points) moved the trade's way in 15 minutes: log change above 0.013 for a CALL, below -0.013 for a PUT |
+
+- **Expiry:** always next calendar week's. **Strike:** multiple of 100, closest to the money with a delta above 0.66.
+- **Price:** option price at the close of the signal candle. One trade at a time.
+
+### Exit
+1. **SL:** 3% below the buying price. 2. **Target:** 18% above it. 3. **Time:** 15:15 (live: the executor squares off at 15:10).
+
+### Results (points before costs, 20 Nov 2023 to 22 Dec 2026)
+| 2023 (Nov-Dec) | 2024 | 2025 | 2026 (to 22 Dec) | Total |
+|---|---|---|---|---|
+| -25 | +377 | +415 | +1,110 | **+1,877** |
+
+- Profit factor 2.9, worst losing stretch 118 points.
+- With the server's narrower strikes (within 500 points of spot) the PCR sign gives 167 trades, +1,738, 2.5 and 141.
+
+### Weak points
+- More than half of the profit comes from 2026.
+- The three signs were picked from many tried on the same trades; shuffled data does as well about 9% of the time.
+- The SL is small (about 10 points), so late or worse fills hurt this setup more than the others.
+
+### Tested and rejected
+SL 6%, body above 10, starting at 09:25 or 09:30, SL to the buying price, early exits. Details: `Data\BACKTEST\setup15_ema_9_26_findings.md`.
 
 ---
 

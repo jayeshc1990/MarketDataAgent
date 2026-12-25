@@ -216,8 +216,15 @@ bought at that close. Exit: option −10%; once it has been +20% the stop is the
 22 Dec 2026: 162 trades, +2,199 points before costs, profit factor 2.2. Settings: `S14_*`. It needs the INDEX files,
 also of at least 3 earlier days (for the ATR).
 
+**Setup 15** (9 / 26 EMA cross, a scalp, `run_ema`): a 5-min spot candle closing 09:20–15:00 on which EMA 9 crosses EMA 26 with a
+body > 20 pts that way, and three signs: ATR(14) ≤ 13.8% of the 10-day average daily range, the opening gap not more than 20 pts
+against the trade, and PCR (nearest expiry, OI) moved the trade's way in 15 minutes (log change > 0.013). Up → CE, down → PE,
+**next calendar week's** expiry, the strike closest to the money with a delta > 0.66, bought at that close. Exit: option −3%,
+option +18%, or 15:15. Nov 2023 – 22 Dec 2026: 156 trades, +1,877 points before costs, profit factor 2.9. Settings: `S15_*`.
+It needs the INDEX files, also of the 10 trading days before.
+
 Each run can save its days to `Data/BACKTEST/setups_journal.csv`; re-running a day replaces it. The journal view
-hides the days each setup's rules were found on (up to 10 Dec 2026 for 9, 22 Dec 2026 for 12, 13 and 14). The same can be
+hides the days each setup's rules were found on (up to 10 Dec 2026 for 9, 22 Dec 2026 for 12 to 15). The same can be
 run by hand on combined option CSVs (Data explorer export format):
 ```bash
 .venv/bin/python analysis/setups_backtest.py Full_data.csv [more.csv ...]   # --no-save, --journal PATH, --index-dir PATH
@@ -225,7 +232,7 @@ run by hand on combined option CSVs (Data explorer export format):
 
 ### Telegram BUY / SELL alerts
 
-`analysis/live_signals.py` sends the trades of the setups in `config.yaml` → `signals.setups` (setups 9, 12, 13 and 14) to
+`analysis/live_signals.py` sends the trades of the setups in `config.yaml` → `signals.setups` (setups 9, 12, 13, 14 and 15) to
 Telegram as they happen. Every minute (09:00–15:20 IST,
 25 s after the collector writes the minute) it replays today's collected data through the backtest code, so the
 alerts are exactly the backtest's trades:
@@ -233,7 +240,7 @@ alerts are exactly the backtest's trades:
 | Alert | When |
 |---|---|
 | 🟢 BUY | the 5-min candle (setups 12, 13 and 14: 15-min) with a setup signal has closed: contract, setup, level, spot, exit levels. The backtest buys at that candle's close |
-| 🔴 SELL | an alerted trade hits its exit (setup 9: option −5%, stop at entry + 2 after +10%, option +40%, 14:45; setup 12: spot through the engulfing candle, trail stop, 15:15; setup 13: spot through the doji, the buy price after +15, 60 minutes, 15:15; setup 14: option −10%, the buy price after +20%, option +40%, 15:15), with entry/exit prices and P&L |
+| 🔴 SELL | an alerted trade hits its exit (setup 9: option −5%, stop at entry + 2 after +10%, option +40%, 14:45; setup 12: spot through the engulfing candle, trail stop, 15:15; setup 13: spot through the doji, the buy price after +15, 60 minutes, 15:15; setup 14: option −10%, the buy price after +20%, option +40%, 15:15; setup 15: option −3%, option +18%, 15:15), with entry/exit prices and P&L |
 | 📋 Summary | once after 15:17 (14:50 with setup 9 alone): the day's alerted trades and total net points |
 
 Install on the server (asks for the bot token, finds your chat id, sends a test message, installs the timer):
@@ -255,15 +262,15 @@ and put the group's chat id (negative, from `--find-chat`) in `TELEGRAM_CHAT_ID`
 
 This agent is the brain; the **Trade Executor** (its own server, `http://162.35.172.36:8000`; it accepts only this server's IP, `74.50.64.172`) places
 the orders at Zerodha. The same minute runner sends it signals in the executor's format (SIGNAL_SPEC,
-2026-11-18) for the setups in `config.yaml` → `executor.setups` (setups 9, 12, 13 and 14):
+2026-11-18) for the setups in `config.yaml` → `executor.setups` (setups 9, 12, 13, 14 and 15):
 
 | When | Signal |
 |---|---|
-| a signal's 5-min candle closes | `NEW` `CALL`/`PUT`, contract `NIFTY 25300 CE (17 NOV 2026) @ <signal close>`, Zerodha holds `sl` and `tp` as a GTT. Setup 9: `sl` = −5%, `tp` = +40% of the signal close. Setups 12 and 13: `sl` = −30% (a safety stop no backtest trade reached; without an `sl` the executor would set its own 5%), no `tp`. Setup 14: `sl` = −10%, `tp` = +40% |
+| a signal's 5-min candle closes | `NEW` `CALL`/`PUT`, contract `NIFTY 25300 CE (17 NOV 2026) @ <signal close>`, Zerodha holds `sl` and `tp` as a GTT. Setup 9: `sl` = −5%, `tp` = +40% of the signal close. Setups 12 and 13: `sl` = −30% (a safety stop no backtest trade reached; without an `sl` the executor would set its own 5%), no `tp`. Setup 14: `sl` = −10%, `tp` = +40%. Setup 15: `sl` = −3%, `tp` = +18%, never moved |
 | setup 9's option has been +10% | `UPDATE` with `sl` = signal close + 2 (sent once; Zerodha's GTT then holds the moved stop) |
 | setup 12: a 15-min close raises the trail stop | `UPDATE` with `sl` = option close − 10 |
 | setup 13's option has been +15, setup 14's +20% | `UPDATE` with `sl` = signal close (sent once) |
-| the backtest exits (setup 9: −5%, entry + 2, +40%, 14:45; setup 12: spot through the engulfing candle, the trail stop; setup 13: spot through the doji, 60 minutes; setup 14: its stop or target. The executor squares 12, 13 and 14 off itself at 15:10) | `SELL` with the trade's `trade_id` (a `409 already closed` after a GTT exit is fine) |
+| the backtest exits (setup 9: −5%, entry + 2, +40%, 14:45; setup 12: spot through the engulfing candle, the trail stop; setup 13: spot through the doji, 60 minutes; setups 14 and 15: the stop or target. The executor squares 12 to 15 off itself at 15:10) | `SELL` with the trade's `trade_id` (a `409 already closed` after a GTT exit is fine) |
 | the buy doesn't fill at the signal close | nothing: a sent `NEW` is never cancelled (the fill is the executor's job) |
 
 - `GET /status` is read before every decision: one trade at a time (a signal while the executor holds a trade

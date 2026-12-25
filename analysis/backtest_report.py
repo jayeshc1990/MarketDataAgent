@@ -31,7 +31,7 @@ from analysis import setups_backtest as B           # noqa: E402
 
 SETUPS = B.ALL_SETUPS
 LABEL = {B.SR9_SETUP: "Setup 9", B.SR12_SETUP: "Setup 12", B.SR13_SETUP: "Setup 13",
-         B.SR14_SETUP: "Setup 14"}
+         B.SR14_SETUP: "Setup 14", B.SR15_SETUP: "Setup 15"}
 NAME = "NIFTY"
 
 

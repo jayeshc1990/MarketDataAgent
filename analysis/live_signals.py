@@ -8,7 +8,8 @@ collected 1-min option data through the same backtest code, so the alerts follow
           14:45. Setup 12: spot through the engulfing candle, its trail stop, or 15:15.
           Setup 13: spot through the doji, the buy price after +15, 60 minutes, or 15:15
           Setup 14: option stop -10% / the buy price after +20%, option target +40%, or 15:15
-  SUMMARY the day's alerted trades, once after 14:50 (15:17 when setup 12, 13 or 14 alerts)
+          Setup 15: option stop -3%, option target +18%, or 15:15
+  SUMMARY the day's alerted trades, once after 14:50 (15:17 when any of setups 12-15 alerts)
 Sent alerts are remembered in <data_dir>/SIGNALS/<date>.json, so nothing is sent twice and a failed send
 is retried on the next run. Alerts older than `signals.stale_minutes` are not sent (e.g. after downtime).
 
@@ -16,13 +17,13 @@ Trade Executor (config `executor:`, client in market_agent/executor.py): for `ex
 also sends the trades to the executor on this VPS, which places the orders:
   NEW CALL/PUT  at the signal: reference @ signal close, sl and tp held at Zerodha as a GTT.
                 Setup 9: sl = -5%, tp = +40% of the signal close. Setups 12, 13: sl = -30% (safety only), no tp
-                Setup 14: sl = -10%, tp = +40%
+                Setup 14: sl = -10%, tp = +40%. Setup 15: sl = -3%, tp = +18% (never moved)
   UPDATE        setup 9: once the option has been +10%, sl = signal close + 2 (sent once). Setup 12: the trail
                 stop, each time a 15-min close raises it. Setup 13: once the option has been +15, sl = signal
                 close (sent once). Setup 14: once the option has been +20%, sl = signal close (sent once)
   SELL          when the backtest exits. Setup 9: its stop, target or 14:45. Setup 12: spot through
-                the engulfing candle. Setup 13: spot through the doji, or 60 minutes. Setup 14: its
-                stop or target. The executor itself squares off at 15:10.
+                the engulfing candle. Setup 13: spot through the doji, or 60 minutes. Setups 14, 15:
+                the stop or target. The executor itself squares off at 15:10.
                 Never for the fill: buying is the executor's job
 `GET /status` is read before every decision; a trade that ended at the executor (GTT stop, 15:10, manual
 exit) is noticed there. Executor events are posted to Telegram as well (if it is set up).
@@ -52,13 +53,13 @@ from market_agent import telegram  # noqa: E402
 from market_agent.config import IST, PROJECT_ROOT, Config  # noqa: E402
 
 SUMMARY_AT = pd.Timedelta("14:50:00")
-SUMMARY_AT_12 = pd.Timedelta("15:17:00")     # setups 12, 13 and 14 hold until 15:15
+SUMMARY_AT_12 = pd.Timedelta("15:17:00")     # setups 12-15 hold until 15:15
 REPLAY_UNTIL = pd.Timedelta("15:20:00")      # same as the timer (deploy/marketdatasignals.timer)
 TEST_SEND_GAP = 1.0      # seconds between test messages (Telegram allows ~20 a minute in a group)
 SYMBOL_RE = re.compile(r"^(?P<name>[A-Z]+)(?P<dd>\d{2})(?P<mon>[A-Z]{3})(?P<yy>\d{2})(?P<strike>\d+)(?P<type>CE|PE)$")
 SETUP_LABEL = {B.SR9_SETUP: "Setup 9", B.SR12_SETUP: "Setup 12", B.SR13_SETUP: "Setup 13",
-               B.SR14_SETUP: "Setup 14"}
-LATE_SETUPS = (B.SR12_SETUP, B.SR13_SETUP, B.SR14_SETUP)   # these hold past 14:45
+               B.SR14_SETUP: "Setup 14", B.SR15_SETUP: "Setup 15"}
+LATE_SETUPS = (B.SR12_SETUP, B.SR13_SETUP, B.SR14_SETUP, B.SR15_SETUP)   # these hold past 14:45
 EXIT_LABEL = {"forced_14:45": "14:45 square-off",
               "option_stop_5pct": "option stop (-5%)", "breakeven_stop": "stop at entry + 2 (after +10%)",
               "option_target_40pct": "option target (+40%)",
@@ -68,6 +69,8 @@ EXIT_LABEL = {"forced_14:45": "14:45 square-off",
               "stop_at_buy_price": f"stop at the buy price (after +{B.S13_BE_TRIGGER:.0f})",
               "option_stop_10pct": f"option stop (-{B.S14_STOP_PCT:.0f}%)",
               "stop_at_buy_price_20pct": f"stop at the buy price (after +{B.S14_BE_TRIGGER_PCT:.0f}%)",
+              "option_stop_3pct": f"option stop (-{B.S15_STOP_PCT:.0f}%)",
+              "option_target_18pct": f"option target (+{B.S15_TARGET_PCT:.0f}%)",
               "time_60min": f"{B.S13_HOLD} minutes are over"}
 FOOTER = "<i>Forward-test signal from your own rules, not investment advice.</i>"
 
@@ -102,7 +105,7 @@ def load_day(root: Path, underlying: str, day) -> pd.DataFrame:
 def evaluate(raw: pd.DataFrame, index_dir: Path, armed: list = None, errors: list = None):
     """(trades, pending signals, unfilled signals) from replaying `raw` through the backtest. `armed` (a list)
     collects open trades whose stop has moved (setup 9: entry + 2, setup 12: the trail stop, setups 13, 14: entry);
-    `errors` (setup, text) of a setup 12, 13 or 14 failure."""
+    `errors` (setup, text) of a setup 12-15 failure."""
     pending, missed = [], []
     return B.run_setups(raw, index_dir, pending=pending, missed=missed, armed=armed, errors=errors), pending, missed
 
@@ -152,6 +155,9 @@ def buy_message(setup, symbol, signal, detail, side, spot=None, signal_close=Non
                  f"({_num(px * (1 + B.S14_BE_TRIGGER_PCT / 100), '.2f')}) the stop moves to the buy price "
                  f"({_num(px, '.2f')})",
                  f"option +{B.S14_TARGET_PCT:.0f}% ({_num(px * (1 + B.S14_TARGET_PCT / 100), '.2f')})", "15:15"]
+    if setup == B.SR15_SETUP:                # setup 15: fixed stop and target on the option
+        exits = [f"option {B.S15_STOP_PCT:.0f}% below entry ({_num(px * (1 - B.S15_STOP_PCT / 100), '.2f')})",
+                 f"option +{B.S15_TARGET_PCT:.0f}% ({_num(px * (1 + B.S15_TARGET_PCT / 100), '.2f')})", "15:15"]
     lines += ["Exit if: " + " · ".join(exits), FOOTER]
     return "\n".join(lines)
 
@@ -291,7 +297,7 @@ def execute(trades: pd.DataFrame, pending: list, missed, state: dict, now: pd.Ti
             exits.setdefault(_key(t.setup, t.signal, t.symbol), EXIT_LABEL.get(t.exit_reason, t.exit_reason))
     if now - now.normalize() >= B.FORCED_EXIT:     # by the clock: the 14:45 candle isn't in the data yet
         for k, v in book.items():
-            if v["state"] == "open" and k.split("|")[0] not in LATE_SETUPS:  # 12-14 hold on (15:10 there)
+            if v["state"] == "open" and k.split("|")[0] not in LATE_SETUPS:  # 12-15 hold on (15:10 there)
                 exits.setdefault(k, EXIT_LABEL["forced_14:45"])
     for k, why in exits.items():
         v = book.get(k)

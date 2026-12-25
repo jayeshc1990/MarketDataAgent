@@ -1,4 +1,4 @@
-"""Forward-test the NIFTY option setups (9, 12, 13 and 14) on each day's data. Setups 1-7 were removed on
+"""Forward-test the NIFTY option setups (9, 12, 13, 14 and 15) on each day's data. Setups 1-7 were removed on
 23 Dec 2026 (their code is in the git history).
 
 Run from the dashboard (Backtest tab) or by hand on combined option CSVs (same columns as the
@@ -63,6 +63,20 @@ Setup 14 - 15-min sideways range, broken by 12:30 (own rules, see run_range):
   Found on data up to 22 Dec 2026 (Nov 2023 - Dec 2026: 162 trades, +2,199 pts before costs, profit factor 2.2).
   Needs the INDEX files, also of the days before (for the ATR).
 
+Setup 15 - 9 / 26 EMA cross on 5-min candles, a scalp (own rules, see run_ema):
+  Signal : a 5-min spot candle closing 09:20-15:00 on which EMA 9 crosses EMA 26 (of the closes, carried on over the
+           days), with a body above 20 pts in the cross direction. Up -> CE, down -> PE.
+  Filter : all three: (1) the market isn't fast already: ATR(14) of the 5-min candles before the signal at most 13.8%
+           of the average high-low range of the last 10 trading days; (2) the day's opening gap isn't more than 20 pts
+           (at NIFTY 25,000) against the trade; (3) PCR moved the trade's way in the last 15 minutes: the log change is
+           above 0.013 for a CE, below -0.013 for a PE (OI of the nearest expiry, 100-strikes within 1,000 pts of spot,
+           only contracts that have OI at both times: a strike added during the day must not look like a jump).
+  Trade  : next calendar week's expiry, the multiple-of-100 strike closest to the money with a delta above 0.66, bought
+           at the signal candle's close. One position at a time.
+  Exit   : option -3% (stop); option +18% (target); 15:15. Live, the executor squares off at 15:10.
+  Found on data up to 22 Dec 2026 (Nov 2023 - Dec 2026: 156 trades, +1,877 pts before costs, profit factor 2.9).
+  Needs the INDEX files, also of the 10 trading days before, and the options' oi and delta.
+
 Days and expiries: the input can hold several expiries; each setup picks its own per day.
 """
 import re
@@ -80,7 +94,8 @@ SR9_SETUP = "9_round_level_volume"
 SR12_SETUP = "12_engulfing_round_level"
 SR13_SETUP = "13_star_doji"
 SR14_SETUP = "14_range_breakout"
-ALL_SETUPS = [SR9_SETUP, SR12_SETUP, SR13_SETUP, SR14_SETUP]
+SR15_SETUP = "15_ema_cross"
+ALL_SETUPS = [SR9_SETUP, SR12_SETUP, SR13_SETUP, SR14_SETUP, SR15_SETUP]
 R9_FOUND_UNTIL = pd.Timestamp("2026-12-10").date()     # setup 9 was found on data up to this day
 # setup 9 (run_round)
 R9_MIN_DTE = 2                                          # nearest expiry at least this many days away
@@ -106,6 +121,14 @@ S14_ATR, S14_ATR_DAYS, S14_ATR_MIN_DAYS = 14, 10, 3     # ATR length; earlier da
 S14_MIN_ITM, S14_STOP_PCT, S14_BE_TRIGGER_PCT, S14_TARGET_PCT = 80, 10.0, 20.0, 40.0
 S14_MAX_PREV_RANGE_PCT = 1.6                            # no trade the day after a bigger high-low range
 S14_LAST_SIGNAL, S14_LAST_MINUTE = 194, 360             # no signal after 12:30; out on the 15:15 candle
+# setup 15 (run_ema)
+S15_FOUND_UNTIL = pd.Timestamp("2026-12-22").date()    # setup 15 was found on data up to this day
+S15_TF, S15_EMA, S15_BODY = 5, (9, 26), 20              # candle minutes, EMA lengths, smallest body (points)
+S15_ATR, S15_DAYS, S15_MAX_ATR = 14, 10, 0.138          # ATR length; earlier days needed; ATR / their average range
+S15_MAX_GAP_AGAINST = 20                                # opening gap against the trade, points at NIFTY 25,000
+S15_PCR_MIN, S15_PCR_BACK, S15_PCR_WIDTH = 0.013, 15, 1000     # log change, minutes back, strikes within (points)
+S15_DELTA, S15_STOP_PCT, S15_TARGET_PCT = 0.66, 3.0, 18.0
+S15_LAST_SIGNAL, S15_LAST_MINUTE = 344, 360             # no signal after 15:00; out on the 15:15 candle
 INDEX_BAD_DAYS = {"2026-10-23"}                         # wrong index prices
 INDEX_NO_AUCTION_FROM = "2026-08-03"                    # from this day the index after 15:15 is unusable
 NEEDED = ["timestamp", "symbol", "strike", "type", "high", "low", "close", "volume", "underlying_spot"]
@@ -592,6 +615,149 @@ def run_range(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> pd
     return pd.DataFrame(trades)
 
 
+def _history_days(index_dir, day, count: int) -> list:
+    """The 1-min spot rows of up to `count` trading days before `day`, oldest first (bad and frozen days skipped)."""
+    out = []
+    for back in range(1, 2 * count + 16):
+        d = (day - pd.Timedelta(days=back)).date()
+        if str(d) in INDEX_BAD_DAYS:
+            continue
+        q = _spot_ohlc(index_dir, d)
+        if len(q) < 300 or q.close.nunique() < 20:                       # none, or a frozen file (holiday)
+            continue
+        out.append(q[q.m < 360] if str(d) >= INDEX_NO_AUCTION_FROM else q)
+        if len(out) == count:
+            break
+    return out[::-1]
+
+
+def _candles5(g: pd.DataFrame) -> pd.DataFrame:
+    """One day's 1-min spot rows as 5-min candles, index = candle number."""
+    return g.groupby(g.m // S15_TF).agg(o=("open", "first"), h=("high", "max"), l=("low", "min"), c=("close", "last"),
+                                        last=("m", "max"), n=("m", "size"))
+
+
+def _ema_crosses(history: list, spot: pd.DataFrame) -> list:
+    """Setup 15's EMA crosses of the day that pass the body, time, fast-market and gap rules (`history`: the earlier
+    days' 1-min rows). Each is (minute of the candle's close, +1 up / -1 down, spot close, body)."""
+    cs = _candles5(spot)
+    a = pd.concat([*(_candles5(q) for q in history), cs])
+    fast, slow = (a.c.ewm(span=n, adjust=False).mean() for n in S15_EMA)
+    prev = a.c.shift().fillna(a.c.iat[0])
+    atr = (np.maximum(a.h, prev) - np.minimum(a.l, prev)).ewm(alpha=1 / S15_ATR, adjust=False).mean().values
+    side = np.sign(fast - slow).values
+    day_range = np.mean([q.high.max() - q.low.min() for q in history])
+    gap = cs.o.iat[0] - history[-1].close.iat[-1]
+    out = []
+    for i, x in enumerate(cs.itertuples(), start=len(a) - len(cs)):
+        m, k = int(x.Index) * S15_TF + S15_TF - 1, int(side[i])
+        if x.last != m or x.n < S15_TF - 1 or m > S15_LAST_SIGNAL:       # incomplete candle, or too late
+            continue
+        if k == 0 or side[i - 1] != -k or (x.c - x.o) * k <= S15_BODY:   # no cross, or a small candle
+            continue
+        if atr[i - 1] > S15_MAX_ATR * day_range or gap * k * 25000 / x.c <= -S15_MAX_GAP_AGAINST:
+            continue
+        out.append((m, k, float(x.c), float((x.c - x.o) * k)))
+    return out
+
+
+def _pcr_change(near: pd.DataFrame, m: int, spot: float) -> float:
+    """Log change of the OI put-call ratio over the last 15 minutes (`near`: the nearest expiry's rows of the day)."""
+    q = near[(near.strike - spot).abs() <= S15_PCR_WIDTH]
+    now, old = (q[q.m == t].drop_duplicates(["strike", "type"]).set_index(["strike", "type"]).oi.dropna()
+                for t in (m, max(m - S15_PCR_BACK, 1)))
+    both = now.index.intersection(old.index)
+    now, old = (s.loc[both].groupby(level="type").sum().reindex(["CE", "PE"]) for s in (now, old))
+    if not (now.min(skipna=False) > 0 and old.min(skipna=False) > 0):
+        return np.nan
+    return float(np.log(now.PE / now.CE) - np.log(old.PE / old.CE))
+
+
+def _s15_option(ser: dict, m: int, side: str, spot: float):
+    """The option rows of the strike closest to the money with a delta above 0.66 at minute `m`, or None."""
+    k = 1 if side == "CE" else -1
+    for strike in sorted((s for s, t in ser if t == side and (s - spot) * k <= 100), reverse=side == "CE"):
+        x = ser[(strike, side)]
+        if (x.delta[x.m == m].abs() > S15_DELTA).any():
+            return x
+    return None
+
+
+def _s15_exit(path: pd.DataFrame, entry: float):
+    """Setup 15 exit on the option's 1-min candles after entry: -3% stop, +18% target, else the last candle.
+    Returns (exit price, row, reason)."""
+    stop, tgt = entry * (1 - S15_STOP_PCT / 100), entry * (1 + S15_TARGET_PCT / 100)
+    for j, r in enumerate(path.itertuples()):
+        if r.low <= stop:
+            return min(stop, r.high), j, "option_stop_3pct"
+        if r.high >= tgt:
+            return tgt, j, "option_target_18pct"
+    why = "forced_15:15" if path.m.iat[-1] >= S15_LAST_MINUTE else "data_end_open"
+    return path.close.iat[-1], len(path) - 1, why
+
+
+def run_ema(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> pd.DataFrame:
+    """Setup 15 trades (see the module docstring). Needs the INDEX files, also of the 10 trading days before.
+    `pending` (a list) collects a signal on the data's last minute (live alerts). `armed` is ignored: the stop never
+    moves."""
+    cols = ["timestamp", "strike", "type", "symbol", "close", "high", "low", "oi", "delta"]
+    if any(c not in raw for c in cols) or raw.empty or not index_dir or not Path(index_dir).exists():
+        return pd.DataFrame()
+    raw = raw[raw.strike % 100 == 0].reset_index(drop=True)
+    d = _next_week_chain(raw)
+    d["delta"] = pd.to_numeric(raw.delta, errors="coerce")               # (same row index)
+    stamp = pd.to_datetime(raw.timestamp)
+    last_ts, raw_day = stamp.max(), stamp.dt.normalize()
+    trades = []
+    for day, g in d.groupby("day"):
+        g = g[g.exp == g.exp.min()]
+        spot = _spot_ohlc(index_dir, day.date())
+        if spot.empty or str(day.date()) in INDEX_BAD_DAYS:
+            continue
+        spot = spot[spot.m <= int((min(last_ts, day + pd.Timedelta("15:29:00")) - day).total_seconds() // 60) - 555]
+        if spot.empty or spot.m.iat[-1] < S15_TF - 1:                    # the first candle isn't complete
+            continue
+        history = _history_days(index_dir, day, S15_DAYS)
+        if len(history) < S15_DAYS:
+            if pending is not None and day == last_ts.normalize():       # live: say so instead of staying silent
+                raise RuntimeError(f"only {len(history)} earlier day(s) of INDEX files, it needs {S15_DAYS}")
+            continue
+        crosses = _ema_crosses(history, spot)
+        if not crosses:
+            continue
+        near = raw[raw_day == day]
+        exp = pd.to_datetime(near.symbol.str.extract(EXPIRY_RE)[0], format="%d%b%y")
+        near = near[exp == exp[exp >= day].min()]
+        at = pd.to_datetime(near.timestamp)
+        near = near.assign(m=at.dt.hour * 60 + at.dt.minute - 555, oi=pd.to_numeric(near.oi, errors="coerce"))
+        ser = {k: x.drop_duplicates("m").sort_values("m") for k, x in g.groupby(["strike", "type"])}
+        free = -1
+        for m, k, px, body in crosses:
+            chg, side = _pcr_change(near, m, px), "CE" if k > 0 else "PE"
+            if m < free or not chg * k > S15_PCR_MIN:
+                continue
+            opt = _s15_option(ser, m, side, px)
+            if opt is None:
+                continue
+            ts, entry = day + pd.Timedelta(minutes=m + 555), float(opt.close[opt.m == m].iat[0])
+            detail = (f"EMA {S15_EMA[0]} crossed {'above' if k > 0 else 'below'} EMA {S15_EMA[1]} · "
+                      f"candle {body:.0f} pts · PCR {np.expm1(chg) * 100:+.1f}% in {m - max(m - S15_PCR_BACK, 1)} min")
+            if pending is not None and ts == last_ts:
+                pending.append(dict(day=day.date(), signal=ts, symbol=opt.symbol.iat[0], side=side, signal_close=entry,
+                                    spot=px, spot_stop=None, spot_target=None, sl=entry * (1 - S15_STOP_PCT / 100),
+                                    tp=entry * (1 + S15_TARGET_PCT / 100), detail=detail))
+            path = opt[(opt.m > m) & (opt.m <= S15_LAST_MINUTE)]
+            if path.empty:
+                continue
+            exit_px, j, why = _s15_exit(path, entry)
+            free, pnl, out = int(path.m.iat[j]), exit_px - entry, path.timestamp.iat[j]
+            trades.append(dict(day=day.date(), signal=ts, entry=ts, exit=out, symbol=opt.symbol.iat[0], side=side,
+                               entry_px=round(entry, 2), exit_px=round(exit_px, 2), pnl=round(pnl, 2),
+                               net=round(pnl - COST_PTS, 2), mins=int((out - ts).total_seconds() // 60),
+                               exit_reason=why, detail=detail))
+    return pd.DataFrame(trades)
+
+
 def select_chain(raw: pd.DataFrame, min_dte: int) -> pd.DataFrame:
     """Rows of each day's nearest expiry that is at least `min_dte` days away (expiry read from the symbol)."""
     if raw.empty:
@@ -605,12 +771,12 @@ def select_chain(raw: pd.DataFrame, min_dte: int) -> pd.DataFrame:
 
 def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None, armed=None, errors=None) -> pd.DataFrame:
     """All trades of all setups, one row per trade with a `setup` column. `index_dir` (the INDEX folder)
-    gives the spot candles; without it setup 9 uses the data's own spot and setups 12, 13 and 14 find nothing.
+    gives the spot candles; without it setup 9 uses the data's own spot and setups 12-15 find nothing.
     `pending` (a list) collects signals on the data's last minute (live alerts);
     `missed` (a list) stays empty (kept for callers): every signal counts as bought at its close.
     `armed` (a list) collects open trades whose stop has moved: setup 9 to entry + 2, setup 12's trail stop,
-    setups 13 and 14 to entry.
-    `errors` (a list) collects (setup, text) of a setup 12, 13 or 14 failure, which never stops the other setups."""
+    setups 13 and 14 to entry (setup 15's never moves).
+    `errors` (a list) collects (setup, text) of a setup 12-15 failure, which never stops the other setups."""
     missing = [c for c in NEEDED if c not in raw]
     if missing:
         raise ValueError(f"missing columns: {', '.join(missing)}")
@@ -622,7 +788,8 @@ def run_setups(raw: pd.DataFrame, index_dir=None, pending=None, missed=None, arm
         pending += tag(p9, SR9_SETUP)
     if armed is not None:
         armed += tag(a9, SR9_SETUP)
-    for name, run in ((SR12_SETUP, run_engulf), (SR13_SETUP, run_star), (SR14_SETUP, run_range)):
+    for name, run in ((SR12_SETUP, run_engulf), (SR13_SETUP, run_star), (SR14_SETUP, run_range),
+                      (SR15_SETUP, run_ema)):
         p, a = [], []
         try:
             t = run(raw, index_dir, pending=p, armed=a).assign(setup=name)
@@ -647,8 +814,9 @@ def forward_only(j: pd.DataFrame) -> pd.DataFrame:
     """Journal rows from days after each setup's rule-finding days."""
     if j.empty:
         return j
-    found = np.select([j.setup == SR12_SETUP, j.setup == SR13_SETUP, j.setup == SR14_SETUP],
-                      [E12_FOUND_UNTIL, S13_FOUND_UNTIL, S14_FOUND_UNTIL], R9_FOUND_UNTIL)
+    found = np.select([j.setup == SR12_SETUP, j.setup == SR13_SETUP, j.setup == SR14_SETUP,
+                       j.setup == SR15_SETUP],
+                      [E12_FOUND_UNTIL, S13_FOUND_UNTIL, S14_FOUND_UNTIL, S15_FOUND_UNTIL], R9_FOUND_UNTIL)
     return j[j.day.values > found]
 
 

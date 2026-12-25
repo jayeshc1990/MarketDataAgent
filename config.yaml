@@ -88,20 +88,21 @@ signals:
   underlying: NIFTY
   # setups from analysis/setups_backtest.py to alert on: 9_round_level_volume, 12_engulfing_round_level,
   # 13_star_doji, 14_range_breakout (setup 9 added 2026-12-10, setups 12 and 13 on 2026-12-23, setup 14 on
-  # 2026-12-25; setup 6 removed 2026-12-23)
-  setups: [9_round_level_volume, 12_engulfing_round_level, 13_star_doji, 14_range_breakout]
+  # 2026-12-25; setup 6 removed 2026-12-23), 15_ema_cross (added 2026-12-25)
+  setups: [9_round_level_volume, 12_engulfing_round_level, 13_star_doji, 14_range_breakout, 15_ema_cross]
   stale_minutes: 3        # don't send an alert older than this (e.g. after the server was down)
 
 # Trade Executor (separate service on this VPS that places the orders; spec: SIGNAL_SPEC 2026-11-18).
 # The minute runner (analysis/live_signals.py, marketdatasignals timer) sends it NEW CALL/PUT at a setup's
 # signal (sl and tp held at Zerodha as a GTT; setup 9 also gets an UPDATE of its sl to entry + 2 after +10%,
 # setup 12 a safety sl of -30% and an UPDATE each time its trail stop rises, setup 13 a safety sl of -30% and an
-# UPDATE of its sl to the buy price after +15, setup 14 an UPDATE of its sl to the buy price after +20%)
+# UPDATE of its sl to the buy price after +15, setup 14 an UPDATE of its sl to the buy price after +20%,
+# setup 15 a fixed sl of -3% and tp of +18%)
 # and SELL at the setup's exit. Quantities,
 # accounts and paper/live mode are set on the executor, not here.
 executor:
   enabled: true
   url: http://162.35.172.36:8000   # executor's server; it accepts only this server's IP (74.50.64.172)
-  # setup 9 added 2026-12-10, setups 12 and 13 on 2026-12-23, setup 14 on 2026-12-25 (user's choice)
-  setups: [9_round_level_volume, 12_engulfing_round_level, 13_star_doji, 14_range_breakout]
+  # setup 9 added 2026-12-10, setups 12 and 13 on 2026-12-23, setups 14 and 15 on 2026-12-25 (user's choice)
+  setups: [9_round_level_volume, 12_engulfing_round_level, 13_star_doji, 14_range_breakout, 15_ema_cross]
   stale_minutes: 3        # never send a NEW for a signal older than this
