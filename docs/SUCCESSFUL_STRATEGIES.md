@@ -7,7 +7,7 @@ NIFTY option-buying strategies that made money in our backtests. Last updated: 2
 | [Setup 9](#setup-9--round-level-break-with-high-volume) | Spot breaks a round 100 on high option volume | 106 | 28% | **+1,010** | Rules locked. In the live code (Telegram + Trade Executor) |
 | [Setup 12](#setup-12--15-minute-engulfing-near-a-round-level) | 15-minute engulfing candle at a multiple of 50 | 109 | 69% | **+1,106** | Rules locked. In the live code from 23 Dec 2026 (Telegram + Trade Executor) |
 | [Setup 13](#setup-13--15-minute-morning--evening-star-with-a-doji) | 15-minute morning / evening star with a doji | 128 | 40% (28% at zero) | **+1,389** (before costs) | Rules fixed 23 Dec 2026. In the live code (Telegram + Trade Executor) |
-| [Setup 14](#setup-14--15-minute-range-broken-by-1230) | 15-minute sideways range broken by 12:30 | 181 | 37% | **+1,804** (before costs) | Rules fixed 25 Dec 2026. In the live code (Telegram + Trade Executor); newest and least proven |
+| [Setup 14](#setup-14--15-minute-range-broken-by-1230) | 15-minute sideways range broken by 12:30 | 162 | 40% | **+2,199** (before costs) | Rules fixed 25 Dec 2026. In the live code (Telegram + Trade Executor); newest and least proven |
 | [Both together](#both-setups-together) | One trade at a time | 213 | 49% | **+2,162** | |
 
 **How to read the numbers**
@@ -194,6 +194,7 @@ Fixed targets, 5-minute candles, trailing SLs, tighter option SLs, leaving early
 | 4 | Strong candle | Its body is at least half its high-low range |
 | 5 | Fresh | No breakout to the same side in the 6 candles before |
 | 6 | Time | The breakout candle closes from 11:00 to 12:30 |
+| 7 | Not after a big day | No trade when the previous trading day's high-low range was above 1.6% of NIFTY (about 400 points at 25,000) |
 
 - **Expiry:** always next calendar week's. **Strike:** multiple of 100, nearest one at least 80 points ITM.
 - **Price:** option price at the close of the breakout candle. One trade at a time.
@@ -207,15 +208,16 @@ Fixed targets, 5-minute candles, trailing SLs, tighter option SLs, leaving early
 ### Results (points before costs, 20 Nov 2023 to 22 Dec 2026)
 | 2023 (Nov-Dec) | 2024 | 2025 | 2026 (to 22 Dec) | Total |
 |---|---|---|---|---|
-| -35 | +429 | +290 | +1,120 | **+1,804** |
+| -35 | +474 | +371 | +1,388 | **+2,199** |
 
-- 28 trades hit the target, 13 came back to the buying price, 92 hit the 10% SL, 48 ended at 15:15.
-- Profit factor 1.75, worst losing stretch 498 points.
-- One trade at a time with setups 9, 12 and 13: +5,305 points, worst stretch 284 (9, 12 and 13 alone: +3,931 and 183).
+- 27 trades hit the target, 12 came back to the buying price, 76 hit the 10% SL, 47 ended at 15:15.
+- Profit factor 2.2, worst losing stretch 321 points. Without rule 7: 181 trades, +1,804, 1.75 and 498.
+- One trade at a time with setups 9, 12 and 13: +5,630 points, worst stretch 284 (9, 12 and 13 alone: +3,931 and 183).
 
 ### Weak points
-- More than half of the profit comes from 2026; until June 2025 it made only +242.
-- About 6 of 10 trades lose. It can hold a position for hours and then blocks the other setups' trades.
+- More than half of the profit comes from 2026; 2023 to 2025 together made +810.
+- Rule 7 was the best of 617 filters tried and rests on 19 skipped trades; it also held on NIFTY 2015-2023.
+- About half of the trades lose. It can hold a position for hours and then blocks the other setups' trades.
 - The exit was picked from many tried on the same trades; no new days have been tested yet.
 
 ### Tested and rejected

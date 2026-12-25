@@ -211,9 +211,9 @@ the doji's low (CE) / high (PE); once the option has been +15 the stop is the bu
 
 **Setup 14** (15-min sideways range broken by 12:30, `run_range`): six 15-min spot candles of the same day inside a band
 ≤ 1.96 × ATR(14) whose top and bottom are each touched at least twice, then a candle closing > 0.1 ATR beyond it with a body
-≥ half its range, 11:00–12:30. Up → CE, down → PE, **next calendar week's** expiry, nearest strike ≥ 80 pts in the money,
+≥ half its range, 11:00–12:30. No trade when the previous day's high-low range was above 1.6% of spot. Up → CE, down → PE, **next calendar week's** expiry, nearest strike ≥ 80 pts in the money,
 bought at that close. Exit: option −10%; once it has been +20% the stop is the buy price; option +40%; or 15:15. Nov 2023 –
-22 Dec 2026: 181 trades, +1,804 points before costs, profit factor 1.75. Settings: `S14_*`. It needs the INDEX files,
+22 Dec 2026: 162 trades, +2,199 points before costs, profit factor 2.2. Settings: `S14_*`. It needs the INDEX files,
 also of at least 3 earlier days (for the ATR).
 
 Each run can save its days to `Data/BACKTEST/setups_journal.csv`; re-running a day replaces it. The journal view

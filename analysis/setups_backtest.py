@@ -55,11 +55,12 @@ Setup 14 - 15-min sideways range, broken by 12:30 (own rules, see run_range):
            15-min candles, with at least 2 highs in its top 20% and 2 lows in its bottom 20%. The next candle closes
            more than 0.1 ATR beyond the band, with a body of at least half its high-low range, no later than 12:30
            (closes 11:00-12:30). Up -> CE, down -> PE. Not within 6 candles of an earlier breakout to the same side.
+  Filter : no trade when the previous trading day's high-low range was above 1.6% of the spot price.
   Trade  : next calendar week's expiry, nearest multiple-of-100 strike at least 80 pts in the money, bought at the
            breakout candle's close. One position at a time.
   Exit   : option -10% (stop); once the option has been +20% the stop is the buy price; option +40% (target); 15:15.
            Live, the executor squares off at 15:10.
-  Found on data up to 22 Dec 2026 (Nov 2023 - Dec 2026: 181 trades, +1,804 pts before costs, profit factor 1.75).
+  Found on data up to 22 Dec 2026 (Nov 2023 - Dec 2026: 162 trades, +2,199 pts before costs, profit factor 2.2).
   Needs the INDEX files, also of the days before (for the ATR).
 
 Days and expiries: the input can hold several expiries; each setup picks its own per day.
@@ -103,6 +104,7 @@ S14_CANDLES, S14_WIDTH, S14_EDGE, S14_TOUCHES = 6, 0.8 * 6 ** 0.5, 0.2, 2     # 
 S14_BREAK, S14_BODY, S14_GAP = 0.1, 0.5, 6              # close beyond by (ATRs), body / range, candles between signals
 S14_ATR, S14_ATR_DAYS, S14_ATR_MIN_DAYS = 14, 10, 3     # ATR length; earlier days it is warmed up on
 S14_MIN_ITM, S14_STOP_PCT, S14_BE_TRIGGER_PCT, S14_TARGET_PCT = 80, 10.0, 20.0, 40.0
+S14_MAX_PREV_RANGE_PCT = 1.6                            # no trade the day after a bigger high-low range
 S14_LAST_SIGNAL, S14_LAST_MINUTE = 194, 360             # no signal after 12:30; out on the 15:15 candle
 INDEX_BAD_DAYS = {"2026-10-23"}                         # wrong index prices
 INDEX_NO_AUCTION_FROM = "2026-08-03"                    # from this day the index after 15:15 is unusable
@@ -549,7 +551,7 @@ def run_range(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> pd
                 raise RuntimeError(f"only {len(history)} earlier day(s) of INDEX files, the ATR needs "
                                    f"{S14_ATR_MIN_DAYS}")
             continue
-        atr = _atr15(history, cs)
+        atr, prev_range = _atr15(history, cs), history[-1].h.max() - history[-1].l.min()
         ser = {k: x.drop_duplicates("m").sort_values("m") for k, x in g.groupby(["strike", "type"])}
         free, last = -1, {"CE": -99, "PE": -99}
         for b in cs.index[cs.index >= S14_CANDLES]:
@@ -560,6 +562,8 @@ def run_range(raw: pd.DataFrame, index_dir=None, pending=None, armed=None) -> pd
             if s is None:
                 continue
             again, last[s["side"]] = b - last[s["side"]] <= S14_GAP, b
+            if prev_range > S14_MAX_PREV_RANGE_PCT / 100 * s["spot"]:    # the day after a big day: too wild for the stop
+                continue
             opt = ser.get((s["strike"], s["side"]))
             if again or m < free or opt is None or m not in opt.m.values:
                 continue
