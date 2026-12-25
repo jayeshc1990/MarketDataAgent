@@ -534,8 +534,10 @@ with tabs[7]:
 
 # ---------------------------------------------------------------- backtest (frozen setups)
 # plain names only: what each setup does is described under "Rules", not in its name
-SETUP_LABELS = {BT.SR9_SETUP: "Setup 9", BT.SR12_SETUP: "Setup 12", BT.SR13_SETUP: "Setup 13"}
-SETUP_COLORS = {BT.SR9_SETUP: "#1d3557", BT.SR12_SETUP: "#ff7f0e", BT.SR13_SETUP: "#2a9d8f"}
+SETUP_LABELS = {BT.SR9_SETUP: "Setup 9", BT.SR12_SETUP: "Setup 12", BT.SR13_SETUP: "Setup 13",
+                BT.SR14_SETUP: "Setup 14"}
+SETUP_COLORS = {BT.SR9_SETUP: "#1d3557", BT.SR12_SETUP: "#ff7f0e", BT.SR13_SETUP: "#2a9d8f",
+                BT.SR14_SETUP: "#8e44ad"}
 
 
 @st.cache_data(show_spinner="Loading expiry data ...", max_entries=16)
@@ -545,7 +547,7 @@ def _bt_options(root: str, underlying: str, expiry: str, sig) -> pd.DataFrame:
 
 def _bt_raw(days_sel) -> pd.DataFrame:
     """1-min rows for the chosen days from each day's two nearest collected expiries (setup 9 needs the
-    second one on Mon/Tue, setups 12 and 13 always); run_setups picks the right expiry per setup."""
+    second one on Mon/Tue, setups 12-14 always); run_setups picks the right expiry per setup."""
     need = set()
     for d in days_sel:
         need.update(sorted(e for e in expiries if e >= d.isoformat())[:2])
@@ -627,6 +629,13 @@ with tabs[8]:
             f"in the money. Exit: spot beyond the doji's low / high; once the option has been **+{BT.S13_BE_TRIGGER:.0f}** the "
             f"stop is the **buy price**; **{BT.S13_HOLD} minutes**; or 15:15. Found on data up to "
             f"{BT.S13_FOUND_UNTIL:%d %b %Y}. Not available for uploaded CSVs.\n\n"
+            f"**Setup 14:** a **15-min sideways range broken by 12:30**: {BT.S14_CANDLES} spot candles in a row inside a band "
+            f"≤ {BT.S14_WIDTH:.2f} × ATR({BT.S14_ATR}), its top and bottom each touched at least {BT.S14_TOUCHES} times; the next "
+            f"candle closes > {BT.S14_BREAK} ATR beyond it with a body ≥ half its range (up → CE, down → PE; closes "
+            f"11:00–12:30). Buys **next calendar week's** expiry, nearest strike ≥ {BT.S14_MIN_ITM} pts in the money. Exit: "
+            f"option **−{BT.S14_STOP_PCT:.0f}%**; once it has been **+{BT.S14_BE_TRIGGER_PCT:.0f}%** the stop is the **buy "
+            f"price**; option **+{BT.S14_TARGET_PCT:.0f}%**; or 15:15. Found on data up to {BT.S14_FOUND_UNTIL:%d %b %Y}. Not "
+            "available for uploaded CSVs.\n\n"
             "- Times are 1-min candle start times. **signal** = candle whose close met the rules, **entry** = the "
             "same candle (bought at its close), **exit** = candle where the exit rule hit.\n"
             "- **data_end_open** means the data ended while the trade was still open (its P&L isn't final).\n"
@@ -646,7 +655,7 @@ with tabs[8]:
                                      key=f"bt_days_{underlying}", format_func=lambda d: d.strftime("%a %d %b"))
             st.caption("Each day uses its collected expiries at 1-min, all strikes (the sidebar expiry, strike range and "
                        "candle don't matter here): setup 9 trades the nearest expiry at "
-                       "least 2 days away (next week's on Mon/Tue), setups 12 and 13 always next calendar week's.")
+                       "least 2 days away (next week's on Mon/Tue), setups 12, 13 and 14 always next calendar week's.")
         else:
             ups = st.file_uploader("Combined option CSVs (Data explorer / Full_data export format)", type="csv",
                                    accept_multiple_files=True, key="bt_upload")

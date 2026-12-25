@@ -1,12 +1,13 @@
 # Successful Strategies
 
-NIFTY option-buying strategies that made money in our backtests. Last updated: 23 Dec 2026.
+NIFTY option-buying strategies that made money in our backtests. Last updated: 25 Dec 2026.
 
 | Strategy | Idea | Trades | Win % | 3-year points | Status |
 |---|---|---|---|---|---|
 | [Setup 9](#setup-9--round-level-break-with-high-volume) | Spot breaks a round 100 on high option volume | 106 | 28% | **+1,010** | Rules locked. In the live code (Telegram + Trade Executor) |
 | [Setup 12](#setup-12--15-minute-engulfing-near-a-round-level) | 15-minute engulfing candle at a multiple of 50 | 109 | 69% | **+1,106** | Rules locked. In the live code from 23 Dec 2026 (Telegram + Trade Executor) |
-| [Setup 13](#setup-13--15-minute-morning--evening-star-with-a-doji) | 15-minute morning / evening star with a doji | 128 | 40% (28% at zero) | **+1,389** (before costs) | Rules fixed 23 Dec 2026. In the live code (Telegram + Trade Executor); newest and least proven |
+| [Setup 13](#setup-13--15-minute-morning--evening-star-with-a-doji) | 15-minute morning / evening star with a doji | 128 | 40% (28% at zero) | **+1,389** (before costs) | Rules fixed 23 Dec 2026. In the live code (Telegram + Trade Executor) |
+| [Setup 14](#setup-14--15-minute-range-broken-by-1230) | 15-minute sideways range broken by 12:30 | 181 | 37% | **+1,804** (before costs) | Rules fixed 25 Dec 2026. In the live code (Telegram + Trade Executor); newest and least proven |
 | [Both together](#both-setups-together) | One trade at a time | 213 | 49% | **+2,162** | |
 
 **How to read the numbers**
@@ -177,6 +178,48 @@ One trade at a time, whichever signals first. They overlapped only twice in 3 ye
 
 ### Tested and rejected
 Fixed targets, 5-minute candles, trailing SLs, tighter option SLs, leaving early when losing. Details: `Data\BACKTEST\setup13_findings.md`.
+
+---
+
+## Setup 14 – 15-minute range broken by 12:30
+
+**Idea:** after a quiet, sideways morning, a strong candle out of the range often starts the day's move.
+
+### Entry – all of these must be true (15-minute spot candles)
+| # | Rule | Detail |
+|---|---|---|
+| 1 | Sideways range | The 6 candles before the breakout, all of the same day, fit in a band no wider than 1.96 x ATR(14) |
+| 2 | Tested | At least 2 of them have their high in the top 20% of the band, and at least 2 their low in the bottom 20% |
+| 3 | Breakout | The next candle closes beyond the band by more than 0.1 ATR: up = CALL, down = PUT |
+| 4 | Strong candle | Its body is at least half its high-low range |
+| 5 | Fresh | No breakout to the same side in the 6 candles before |
+| 6 | Time | The breakout candle closes from 11:00 to 12:30 |
+
+- **Expiry:** always next calendar week's. **Strike:** multiple of 100, nearest one at least 80 points ITM.
+- **Price:** option price at the close of the breakout candle. One trade at a time.
+
+### Exit
+1. **SL:** 10% below the buying price.
+2. **Move SL:** once the option has been up 20%, SL = buying price.
+3. **Target:** 40% above the buying price.
+4. **Time:** 15:15 (live: the executor squares off at 15:10).
+
+### Results (points before costs, 20 Nov 2023 to 22 Dec 2026)
+| 2023 (Nov-Dec) | 2024 | 2025 | 2026 (to 22 Dec) | Total |
+|---|---|---|---|---|
+| -35 | +429 | +290 | +1,120 | **+1,804** |
+
+- 28 trades hit the target, 13 came back to the buying price, 92 hit the 10% SL, 48 ended at 15:15.
+- Profit factor 1.75, worst losing stretch 498 points.
+- One trade at a time with setups 9, 12 and 13: +5,305 points, worst stretch 284 (9, 12 and 13 alone: +3,931 and 183).
+
+### Weak points
+- More than half of the profit comes from 2026; until June 2025 it made only +242.
+- About 6 of 10 trades lose. It can hold a position for hours and then blocks the other setups' trades.
+- The exit was picked from many tried on the same trades; no new days have been tested yet.
+
+### Tested and rejected
+Buying the retest, trailing SLs, a second entry after the SL, managing on 5-minute candles, leaving within 2 hours. Details: `Data\BACKTEST\setup14_range_breakout_findings.md`.
 
 ---
 
